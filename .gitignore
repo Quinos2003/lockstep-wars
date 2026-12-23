@@ -1,0 +1,20 @@
+# env and secrets
+.env
+.env.*
+
+# build output
+/bin/
+/client/dist/
+/client/node_modules/
+*.wasm
+/replays/
+
+# go
+*.test
+*.out
+coverage.*
+
+# os / editor
+.DS_Store
+.idea/
+.vscode/

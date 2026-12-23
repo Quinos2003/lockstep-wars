@@ -1,0 +1,169 @@
+# Lockstep Wars
+
+A small real-time strategy game for 2 to 6 players online, built to exercise one idea properly: a **deterministic lockstep simulation** written once in Go and run, bit-for-bit identical, on every client (compiled to WebAssembly in the browser) with a thin relay server in the middle that only ever forwards inputs.
+
+All names, units and art are original. Everything is drawn with simple shapes.
+
+---
+
+## 1. Concept
+
+Each player starts with a **Hub** and a few **Drones** on a grid map scattered with **Ore** crystals. Drones mine Ore, Ore buys buildings and units, units fight. The last player with buildings standing wins.
+
+The game is deliberately small. The interesting part is the engineering underneath:
+
+- every client runs the full simulation from the same seed and the same ordered inputs
+- no game state ever crosses the network, only player commands
+- a single bad float, map iteration or goroutine race would desync the game, so the code is structured to make that impossible and tests prove it
+
+## 2. Gameplay
+
+| Thing | Shape | Role |
+|---|---|---|
+| Hub | large square | Main base. Trains Drones. Drop-off point for Ore. |
+| Foundry | square with notch | Built by a Drone. Trains Wardens and Sparks. |
+| Drone | small circle | Worker. Mines Ore, builds Foundries, weak in a fight. |
+| Warden | triangle | Melee fighter. High HP, short range. |
+| Spark | diamond | Ranged fighter. Low HP, long range. |
+| Ore | hexagon | Finite resource node. |
+
+Controls (browser client):
+
+- left-drag: box-select your units; left-click: select one
+- right-click ground: move; right-click Ore: gather (Drones); right-click enemy: attack
+- `B` then left-click: selected Drone builds a Foundry there
+- `Q`: Hub trains a Drone; `W` / `E`: Foundry trains a Warden / Spark
+- `S`: stop
+
+**Fog of war**: each player sees only tiles inside the sight radius of their own units and buildings. Tiles seen before stay "explored" (terrain shown, enemies hidden).
+
+**Victory**: a player is eliminated when they have no buildings left. Last player standing wins.
+
+## 3. Lockstep design
+
+```
+ browser tab A                     relay                     browser tab B
+ ┌───────────────┐            ┌──────────────┐            ┌───────────────┐
+ │ TS renderer   │            │ room clock   │            │ TS renderer   │
+ │      ▲        │  Input(t+d)│ 10 turns/s   │ Input(t+d) │      ▲        │
+ │ Go sim (WASM) │ ─────────► │ orders input │ ◄───────── │ Go sim (WASM) │
+ │      ▲        │            │ per tick     │            │      ▲        │
+ │      └─Bundle(t)◄──────────│ Bundle(t)    │──────────► Bundle(t)┘      │
+ │  Hash(t) ─────┼──────────► │ compare      │ ◄──────────┼── Hash(t)     │
+ └───────────────┘            └──────────────┘            └───────────────┘
+```
+
+- The sim advances in fixed **ticks** (10 per second). A tick only runs when the client holds the relay's **Bundle** for that tick: the full, ordered list of every player's commands for it.
+- A command issued during tick `t` is scheduled for tick `t + d` where `d` is the **input delay** (default 3 ticks = 300 ms). That hides network latency: by the time tick `t + d` is due, the bundle has usually arrived.
+- The **relay is the single source of ordering**. It closes tick `t` on its own clock and broadcasts the bundle, even if some player sent nothing. An input that arrives after its tick closed is moved to the next open tick. Late inputs therefore cost that player a little responsiveness, never a desync, and one slow player never stalls the room.
+- Clients buffer bundles that arrive early and stall rendering (not the relay) if a bundle is late.
+- Inside a bundle, commands are sorted by `(player, sequence)` before the sim sees them, so arrival order on the wire never matters.
+
+### Determinism rules (enforced in code and tests)
+
+1. **No floats in the sim.** All positions, speeds, distances and timers are fixed-point. An architecture test fails the build if any package under `internal/core` mentions `float32`, `float64` or imports `math`.
+2. **Fixed-point is Q16.16 in an `int64`.** `Mul` is `(a*b) >> 16`, `Div` is `(a << 16) / b`, both using Go's defined integer semantics (arithmetic shift, truncating division). `Sqrt` is an integer bit-by-bit square root. Ranges are compared squared to avoid `Sqrt` on the hot path.
+3. **Deterministic RNG.** A seeded xorshift64* generator lives inside the world state, is advanced only by the sim, and its state is part of the hash.
+4. **Stable iteration order.** Entities live in a slice sorted by ID. No Go `map` is ranged over anywhere in the sim. New IDs come from a counter. Deaths are collected and removed at the end of the tick.
+5. **No concurrency in the sim.** One goroutine steps a world. The determinism test runs many worlds in parallel goroutines and checks they agree, which also proves there is no shared global state.
+6. **Deterministic pathfinding.** A* on the tile grid with integer costs (10 straight, 14 diagonal), no corner cutting, and a heap ordered by `(f, h, tile index)` so ties always break the same way.
+7. **No wall clock, no I/O.** The sim takes inputs and a tick number, nothing else.
+
+## 4. Desync detection
+
+- After every tick each client hashes the full world state (FNV-1a 64 over a canonical byte encoding: tick, RNG state, players, every entity field in ID order) and sends `Hash(tick, h)` to the relay.
+- The relay compares hashes per tick across players. The **first** tick where they differ is the first diverging tick, because hashes are checked in order.
+- On mismatch the relay asks every player for its **state snapshot** of that tick (clients keep a ring buffer of recent snapshots), decodes them with the same Go domain code, and produces a **desync report**: first diverging tick plus a per-entity field diff (`entity 17 hp: 40 vs 38`, `entity 22 missing on p2`).
+- The report is broadcast to clients (shown as a banner) and logged by the relay.
+- A debug switch (`?desync=<tick>` in the client URL) corrupts one entity on purpose so the whole path can be demoed.
+
+## 5. Protocol
+
+WebSocket, binary frames. Each frame is a 1-byte message type followed by a little-endian payload. The relay never decodes command payloads: commands are opaque bytes to it.
+
+| Dir | Message | Payload |
+|---|---|---|
+| C→S | `Hello` | room, player name, players wanted, resume token (optional), spectate flag |
+| S→C | `Welcome` | your slot, resume token, input delay, tick rate |
+| S→C | `Start` | seed, player count, player names |
+| C→S | `Input` | target tick, command bytes |
+| S→C | `Bundle` | tick, list of `(player, command bytes)` |
+| C→S | `Hash` | tick, 64-bit hash |
+| S→C | `SnapshotRequest` | tick |
+| C→S | `Snapshot` | tick, encoded world snapshot |
+| S→C | `DesyncReport` | tick, human-readable diff |
+| S→C | `Catchup` | all bundles so far (reconnect / late join) |
+
+### Reconnect and late join
+
+The relay keeps the full ordered bundle log for each room. A reconnecting player (resume token) or a late-joining spectator receives `Start` plus `Catchup`, rebuilds the world from the seed, and **fast-forwards** by stepping through every logged bundle without rendering. Because the sim is deterministic the result is identical to the live state; its next hash proves it.
+
+### Replays
+
+A replay is the input log: header (seed, players, tick rate) plus every bundle. Rerunning it through the sim reproduces the match exactly. The relay writes one replay file per finished room; files are a few KB per minute.
+
+## 6. Architecture
+
+Go, hexagonal. The core holds all game and lockstep logic and imports only the standard library (no `net`, `os`, `syscall/js` or third-party packages); an architecture test enforces this.
+
+```
+cmd/
+  relay/            composition root: WebSocket server + static client files
+  wasm/             composition root: sim + client session compiled to WASM
+internal/core/
+  domain/fixed      Q16.16 fixed-point math
+  domain/rng        deterministic xorshift64*
+  domain/sim        world, entities, commands, A*, combat, fog, hashing, snapshots, diff
+  domain/protocol   wire messages and binary codec
+  domain/replay     replay format
+  ports/            interfaces the services need (Peer, ReplayStore, Clock)
+  service/relay     rooms, turn ordering, hash checks, desync reports, catch-up
+  service/session   client-side lockstep: input delay, bundle buffer, hashing, snapshots
+internal/adapters/
+  inbound/ws        WebSocket handler driving the relay service
+  inbound/wasmjs    syscall/js bridge exposing the session to TypeScript
+  outbound/replayfs replay files on disk
+client/             TypeScript canvas renderer + input handling
+```
+
+The browser runs exactly the Go code the tests run. TypeScript only draws state and forwards bytes between the WebSocket and the WASM module.
+
+## 7. Phases
+
+1. **Spec** (this README).
+2. **Core**: fixed-point, RNG, sim (move, gather, build, train, combat, fog), A*, hashing. Determinism and fixed-point tests.
+3. **Lockstep**: protocol, relay service, client session, desync detection, replays, reconnect fast-forward. Tests for each.
+4. **Browser**: WASM build, TS canvas client, two tabs playable locally.
+5. **Polish**: flow fields for large group moves, unit separation, minimap, lobby UI, spectator UI, replay viewer.
+6. **Hosting**: Fly.io in Mumbai, replay storage, basic metrics.
+
+## 8. Hosting (Fly.io, Mumbai `bom`)
+
+One small Fly machine runs the relay and serves the static client (HTML, JS, WASM). The relay holds rooms in memory, so one machine is the unit of scale; a room never spans machines. Replays go to a Fly volume (or object storage later).
+
+Rough monthly cost, at about ₹85 per USD:
+
+| Item | Size | ₹ / month |
+|---|---|---|
+| Machine | shared-cpu-1x, 256 MB, always on | ~₹170 |
+| Volume | 1 GB for replays | ~₹15 |
+| Bandwidth | relay traffic is tiny: about 1 KB/s per player in play; a few GB/month at hobby scale | ~₹50 to ₹150 |
+| **Total** | | **~₹250 to ₹350** |
+
+Upgrading to 512 MB adds about ₹100. Scaling to zero when idle (`auto_stop_machines`) cuts the machine line substantially for a hobby deployment.
+
+## 9. Running locally
+
+Requires Go 1.24+ and Node 20+.
+
+```
+make test      # go vet + go test -race
+make client    # builds WASM + TS bundle into client/dist
+make run       # relay on http://localhost:8080
+```
+
+Open two tabs at `http://localhost:8080/?room=demo&players=2`.
+
+## License
+
+MIT
