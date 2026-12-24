@@ -62,7 +62,7 @@ export interface LSW {
   onFrame(frame: Uint8Array): string;
   takeOutbox(): Uint8Array<ArrayBuffer>[];
   advance(max: number): number;
-  issue(cmd: string): string;
+  issue(cmd: CommandJSON): string;
   state(): string;
   map(): string | null;
   fog(): Uint8Array | null;

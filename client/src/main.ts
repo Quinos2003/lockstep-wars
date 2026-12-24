@@ -25,7 +25,7 @@ async function boot(): Promise<void> {
   const renderer = new Renderer(canvas.getContext("2d")!);
   const net = new Net(join);
   const input = new Input(canvas, (c: CommandJSON) => {
-    const err = window.lsw.issue(JSON.stringify(c));
+    const err = window.lsw.issue(c);
     if (err) console.warn("command rejected:", err);
     net.flush();
   });
