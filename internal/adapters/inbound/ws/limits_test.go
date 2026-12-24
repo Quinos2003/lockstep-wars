@@ -23,7 +23,7 @@ type nopRelay struct {
 }
 
 func (r *nopRelay) HandleFrame(ports.Peer, []byte) { r.mu.Lock(); r.frames++; r.mu.Unlock() }
-func (r *nopRelay) Disconnect(ports.Peer)           {}
+func (r *nopRelay) Disconnect(ports.Peer)          {}
 
 type nopLog struct{}
 
