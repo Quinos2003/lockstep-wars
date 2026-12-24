@@ -3,27 +3,24 @@
 package wasmjs
 
 import (
-	"encoding/json"
-	"fmt"
 	"math"
+	"strconv"
 	"syscall/js"
+
+	"github.com/Quinos2003/lockstep-wars/internal/core/domain/sim"
 )
 
 // Bridge exposes one session to JavaScript as the global object `lsw`. It
 // only converts js.Values: argument rules and behaviour live in API, which
-// is tested on the host.
+// is tested on the host. fmt and encoding/json are kept out (they double
+// the WASM size; see archtest), so text is built with strconv.
 type Bridge struct {
 	api   *API
 	funcs []js.Func
 }
 
-func toJSON(v any) js.Value {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return js.ValueOf("{}")
-	}
-	return js.ValueOf(string(b))
-}
+// jsonString hands a hand-written JSON document to JS as a string.
+func jsonString(b []byte) js.Value { return js.ValueOf(string(b)) }
 
 func bytesToJS(b []byte) js.Value {
 	arr := js.Global().Get("Uint8Array").New(len(b))
@@ -31,22 +28,28 @@ func bytesToJS(b []byte) js.Value {
 	return arr
 }
 
+// isInt reports whether v is a JS number holding an integer in [lo, hi].
+func isInt(v js.Value, lo, hi float64) bool {
+	if v.Type() != js.TypeNumber {
+		return false
+	}
+	f := v.Float()
+	return f == math.Trunc(f) && f >= lo && f <= hi
+}
+
 // badArgs describes arguments that do not match the expected JS types.
 // Numbers must also be integers that fit an int32, so narrowing later is
 // exact; API checks the narrower ranges.
 func badArgs(a []js.Value, want ...js.Type) string {
 	if len(a) != len(want) {
-		return fmt.Sprintf("bad arguments: want %d, got %d", len(want), len(a))
+		return "bad arguments: want " + strconv.Itoa(len(want)) + ", got " + strconv.Itoa(len(a))
 	}
 	for i, t := range want {
 		if a[i].Type() != t {
-			return fmt.Sprintf("bad argument %d: want %v, got %v", i, t, a[i].Type())
+			return "bad argument " + strconv.Itoa(i) + ": want " + t.String() + ", got " + a[i].Type().String()
 		}
-		if t == js.TypeNumber {
-			f := a[i].Float()
-			if f != math.Trunc(f) || f < math.MinInt32 || f > math.MaxInt32 {
-				return fmt.Sprintf("bad argument %d: want an integer", i)
-			}
+		if t == js.TypeNumber && !isInt(a[i], math.MinInt32, math.MaxInt32) {
+			return "bad argument " + strconv.Itoa(i) + ": want an integer"
 		}
 	}
 	return ""
@@ -54,6 +57,85 @@ func badArgs(a []js.Value, want ...js.Type) string {
 
 func isUint8Array(v js.Value) bool {
 	return v.Type() == js.TypeObject && v.InstanceOf(js.Global().Get("Uint8Array"))
+}
+
+// commandArgs reads {kind, units, target, x, y, build} from a JS object.
+// Missing fields take their zero value; a field of the wrong type, a
+// non-integer or out-of-range number, or more than sim.MaxUnits units is
+// an error, never silently coerced.
+func commandArgs(o js.Value) (CommandArgs, string) {
+	var c CommandArgs
+	if o.Type() != js.TypeObject {
+		return c, "bad argument: want a command object"
+	}
+	str := func(k string, dst *string) string {
+		switch v := o.Get(k); v.Type() {
+		case js.TypeUndefined:
+		case js.TypeString:
+			*dst = v.String()
+		default:
+			return "bad command: " + k + " must be a string"
+		}
+		return ""
+	}
+	num := func(k string, lo, hi float64) (int64, string) {
+		v := o.Get(k)
+		if v.Type() == js.TypeUndefined {
+			return 0, ""
+		}
+		if !isInt(v, lo, hi) {
+			return 0, "bad command: " + k + " must be an integer"
+		}
+		return int64(v.Float()), ""
+	}
+	if msg := str("kind", &c.Kind); msg != "" {
+		return c, msg
+	}
+	if msg := str("build", &c.Build); msg != "" {
+		return c, msg
+	}
+	t, msg := num("target", 0, math.MaxUint32)
+	if msg != "" {
+		return c, msg
+	}
+	x, msg := num("x", math.MinInt32, math.MaxInt32)
+	if msg != "" {
+		return c, msg
+	}
+	y, msg := num("y", math.MinInt32, math.MaxInt32)
+	if msg != "" {
+		return c, msg
+	}
+	c.Target, c.X, c.Y = uint32(t), int32(x), int32(y)
+	switch u := o.Get("units"); {
+	case u.Type() == js.TypeUndefined:
+	case !js.Global().Get("Array").Call("isArray", u).Bool():
+		return c, "bad command: units must be an array"
+	default:
+		n := u.Length()
+		if n > sim.MaxUnits {
+			return c, "bad command: more than " + strconv.Itoa(sim.MaxUnits) + " units"
+		}
+		c.Units = make([]uint32, n)
+		for i := range c.Units {
+			if !isInt(u.Index(i), 0, math.MaxUint32) {
+				return c, "bad command: unit ids must be integers"
+			}
+			c.Units[i] = uint32(u.Index(i).Float())
+		}
+	}
+	return c, ""
+}
+
+// panicText describes a recovered panic without fmt.
+func panicText(p any) string {
+	switch v := p.(type) {
+	case error:
+		return v.Error()
+	case string:
+		return v
+	}
+	return "panic"
 }
 
 // Install registers the `lsw` global. Call once from main.
@@ -68,7 +150,7 @@ func Install() *Bridge {
 		fn := js.FuncOf(func(this js.Value, args []js.Value) (out any) {
 			defer func() {
 				if p := recover(); p != nil {
-					out = fmt.Sprintf("internal error in %s: %v", name, p)
+					out = "internal error in " + name + ": " + panicText(p)
 				}
 			}()
 			return f(args)
@@ -115,17 +197,21 @@ func Install() *Bridge {
 		}
 		return b.api.Advance(a[0].Int())
 	})
-	// issue(json) -> "" or error text
+	// issue({kind, units, target, x, y, build}) -> "" or error text
 	reg("issue", func(a []js.Value) any {
-		if msg := badArgs(a, js.TypeString); msg != "" {
+		if len(a) != 1 {
+			return "bad arguments: want one command object"
+		}
+		c, msg := commandArgs(a[0])
+		if msg != "" {
 			return msg
 		}
-		return errText(b.api.Issue(a[0].String()))
+		return errText(b.api.Issue(c))
 	})
-	reg("state", func([]js.Value) any { return toJSON(BuildState(b.api.S)) })
+	reg("state", func([]js.Value) any { return jsonString(BuildState(b.api.S).AppendJSON(nil)) })
 	reg("map", func([]js.Value) any {
 		if w := b.api.S.World(); w != nil {
-			return toJSON(BuildMap(w))
+			return jsonString(BuildMap(w).AppendJSON(nil))
 		}
 		return js.Null()
 	})
