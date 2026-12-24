@@ -1,3 +1,4 @@
+import { Camera } from "./camera";
 import { EntityView, FIX, MapView, StateView } from "./types";
 
 export const TILE = 14;
@@ -48,7 +49,15 @@ export class Renderer {
     return [p[0] + (c[0] - p[0]) * alpha, p[1] + (c[1] - p[1]) * alpha];
   }
 
-  draw(s: StateView, fog: Uint8Array | null, mapW: number, selected: Set<number>, ghost: Ghost | null, box: [number, number, number, number] | null): void {
+  draw(
+    s: StateView,
+    fog: Uint8Array | null,
+    mapW: number,
+    selected: Set<number>,
+    ghost: Ghost | null,
+    box: [number, number, number, number] | null,
+    cam: Camera,
+  ): void {
     const ctx = this.ctx;
     const now = performance.now();
     const ents = s.entities ?? [];
@@ -60,7 +69,10 @@ export class Renderer {
     }
     const alpha = Math.min(1, (now - this.tickAt) / 100);
 
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+    // world space: everything below is drawn in world pixels
+    ctx.setTransform(cam.zoom, 0, 0, cam.zoom, -cam.x * cam.zoom, -cam.y * cam.zoom);
     if (this.terrain) ctx.drawImage(this.terrain, 0, 0);
 
     // buildings and ore first, units on top
@@ -75,6 +87,7 @@ export class Renderer {
       ctx.strokeRect(ghost.tx * TILE, ghost.ty * TILE, ghost.size * TILE, ghost.size * TILE);
       ctx.setLineDash([]);
     }
+    ctx.setTransform(1, 0, 0, 1, 0, 0); // screen space
     if (box) {
       ctx.strokeStyle = "#9fe";
       ctx.strokeRect(box[0], box[1], box[2] - box[0], box[3] - box[1]);
@@ -87,7 +100,8 @@ export class Renderer {
       const v = fog[i];
       if (v === 2) continue;
       ctx.fillStyle = v === 0 ? "#0b0d10" : "rgba(8,10,13,0.55)";
-      ctx.fillRect((i % w) * TILE, Math.floor(i / w) * TILE, TILE, TILE);
+      // +0.5 overlap hides seams between tiles when zoomed
+      ctx.fillRect((i % w) * TILE, Math.floor(i / w) * TILE, TILE + 0.5, TILE + 0.5);
     }
   }
 

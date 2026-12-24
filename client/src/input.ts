@@ -1,3 +1,4 @@
+import { Camera } from "./camera";
 import { TILE } from "./render";
 import { CommandJSON, EntityView, FIX, StateView } from "./types";
 
@@ -12,7 +13,14 @@ export class Input {
   mouseTile: [number, number] = [0, 0];
   private state: StateView | null = null;
 
-  constructor(private canvas: HTMLCanvasElement, private issue: (c: CommandJSON) => void) {
+  private canvas: HTMLCanvasElement;
+  private issue: (c: CommandJSON) => void;
+  private camera: Camera;
+
+  constructor(canvas: HTMLCanvasElement, camera: Camera, issue: (c: CommandJSON) => void) {
+    this.canvas = canvas;
+    this.camera = camera;
+    this.issue = issue;
     canvas.addEventListener("mousedown", (e) => this.down(e));
     canvas.addEventListener("mousemove", (e) => this.move(e));
     window.addEventListener("mouseup", (e) => this.up(e));
@@ -37,9 +45,16 @@ export class Input {
     return [Math.min(ax, bx), Math.min(ay, by), Math.max(ax, bx), Math.max(ay, by)];
   }
 
+  // point is the mouse position in screen (canvas) pixels.
   private point(e: MouseEvent): [number, number] {
     const r = this.canvas.getBoundingClientRect();
     return [e.clientX - r.left, e.clientY - r.top];
+  }
+
+  // world is the mouse position in world pixels.
+  private world(e: MouseEvent): [number, number] {
+    const [x, y] = this.point(e);
+    return this.camera.toWorld(x, y);
   }
 
   private mine(): EntityView[] {
@@ -92,8 +107,9 @@ export class Input {
   }
 
   private move(e: MouseEvent): void {
+    const w = this.world(e);
+    this.mouseTile = [Math.floor(w[0] / TILE), Math.floor(w[1] / TILE)];
     const p = this.point(e);
-    this.mouseTile = [Math.floor(p[0] / TILE), Math.floor(p[1] / TILE)];
     if (this.dragStart) this.dragNow = p;
   }
 
@@ -106,13 +122,13 @@ export class Input {
     if (box) {
       for (const u of this.mine()) {
         if (u.size > 0) continue;
-        const x = (u.x / FIX) * TILE;
-        const y = (u.y / FIX) * TILE;
+        const [x, y] = this.camera.toScreen((u.x / FIX) * TILE, (u.y / FIX) * TILE);
         if (x >= box[0] && x <= box[2] && y >= box[1] && y <= box[3]) this.selected.add(u.id);
       }
       return;
     }
-    const h = this.hit(start[0], start[1]);
+    const [wx, wy] = this.camera.toWorld(start[0], start[1]);
+    const h = this.hit(wx, wy);
     if (h && h.owner === this.state?.slot) this.selected.add(h.id);
   }
 
@@ -120,7 +136,7 @@ export class Input {
     const units = this.selectedEntities().filter((u) => u.size === 0);
     if (units.length === 0) return;
     const ids = units.map((u) => u.id);
-    const [px, py] = this.point(e);
+    const [px, py] = this.world(e);
     const target = this.hit(px, py);
     const s = this.state!;
     if (target && target.kind === "ore") {
