@@ -14,13 +14,24 @@
   #banner { font-size: 16px; font-weight: bold; }
   .sw { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 2px; }
   kbd { background: #2a313a; padding: 0 4px; border-radius: 3px; }
+  #lobby { display: none; flex-direction: column; gap: 10px; width: 640px; }
+  body.lobby #lobby { display: flex; }
+  body.lobby #view, body.lobby #side { display: none; }
+  #lobby input, #lobby select, #lobby button, #side select { background: #2a313a; color: #d8dee6; border: 1px solid #3a434e; border-radius: 3px; padding: 4px 8px; margin: 2px 6px 2px 0; font: inherit; }
+  #lobby button { cursor: pointer; }
+  .room { padding: 4px 0; border-top: 1px solid #262c33; }
+  .room button { margin-left: 8px; }
 </style>
 </head>
 <body>
+<div id="lobby"></div>
 <canvas id="view" width="672" height="672"></canvas>
 <div id="side">
   <div class="panel"><div id="banner">loading…</div></div>
   <div class="panel"><h3>Players</h3><div id="players"></div></div>
+  <div class="panel" id="spectator" style="display:none"><h3>Spectator</h3>
+    view as <select id="viewas"></select><br>keys <kbd>0</kbd> everyone, <kbd>1</kbd>-<kbd>6</kbd> a player
+  </div>
   <div class="panel"><h3>Lockstep</h3><div id="net"></div></div>
   <div class="panel"><h3>Selection</h3><div id="sel">none</div></div>
   <div class="panel" id="desync"></div>

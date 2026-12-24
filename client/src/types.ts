@@ -40,6 +40,7 @@ export interface StateView {
   error?: string;
   roomSize: number;
   delay: number; // input delay in ticks, adapted by the relay
+  viewAs: number; // whose fog is shown; -1 = everything
 }
 
 export interface MapView {
@@ -71,6 +72,7 @@ export interface LSW {
   map(): string | null;
   fog(): Uint8Array | null;
   pending(): number;
+  viewAs(player: number): void;
 }
 
 declare global {
