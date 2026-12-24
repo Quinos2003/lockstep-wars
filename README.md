@@ -105,7 +105,7 @@ The relay keeps the full ordered bundle log for each room. A reconnecting player
 
 ### Replays
 
-A replay is the input log: header (seed, players, tick rate) plus every bundle. Rerunning it through the sim reproduces the match exactly. The relay writes one replay file per finished room; files are a few KB per minute.
+A replay is the input log: header (seed, players, tick rate) plus every bundle. Rerunning it through the sim reproduces the match exactly. The relay writes one replay file per finished room; files are a few KB per minute. The lobby lists saved replays (`/api/replays`, files under `/replays/`) and can open a local `.lswr` file; the viewer runs the log through the same WASM sim with play/pause, 0.5x to 16x speed, a seek bar (backwards seeks restore a keyframe saved every 300 ticks) and any player's perspective.
 
 ## 6. Architecture
 

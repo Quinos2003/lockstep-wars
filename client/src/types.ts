@@ -27,7 +27,7 @@ export interface PlayerView {
 }
 
 export interface StateView {
-  phase: "connecting" | "lobby" | "playing" | "failed";
+  phase: "connecting" | "lobby" | "playing" | "failed" | "replay";
   slot: number; // -1 spectator
   token: string;
   tick: number;
@@ -41,6 +41,7 @@ export interface StateView {
   roomSize: number;
   delay: number; // input delay in ticks, adapted by the relay
   viewAs: number; // whose fog is shown; -1 = everything
+  replay?: { length: number };
 }
 
 export interface MapView {
@@ -69,6 +70,9 @@ export interface LSW {
   fog(): Uint8Array | null;
   pending(): number;
   viewAs(player: number): void;
+  loadReplay(data: Uint8Array): string;
+  replayStep(n: number): number;
+  replaySeek(tick: number): void;
 }
 
 declare global {

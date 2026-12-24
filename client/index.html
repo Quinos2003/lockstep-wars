@@ -17,10 +17,15 @@
   #lobby { display: none; flex-direction: column; gap: 10px; width: 640px; }
   body.lobby #lobby { display: flex; }
   body.lobby #view, body.lobby #side { display: none; }
-  #lobby input, #lobby select, #lobby button, #side select { background: #2a313a; color: #d8dee6; border: 1px solid #3a434e; border-radius: 3px; padding: 4px 8px; margin: 2px 6px 2px 0; font: inherit; }
+  #lobby input, #lobby select, #lobby button, #side select, #side button { background: #2a313a; color: #d8dee6; border: 1px solid #3a434e; border-radius: 3px; padding: 4px 8px; margin: 2px 6px 2px 0; font: inherit; }
   #lobby button { cursor: pointer; }
   .room { padding: 4px 0; border-top: 1px solid #262c33; }
   .room button { margin-left: 8px; }
+  a { color: #7fbfff; }
+  #replayctl { display: none; }
+  body.replay #replayctl { display: block; }
+  body.replay #netpanel, body.replay #selpanel, body.replay #controls { display: none; }
+  #rp-seek { width: 100%; }
 </style>
 </head>
 <body>
@@ -32,10 +37,16 @@
   <div class="panel" id="spectator" style="display:none"><h3>Spectator</h3>
     view as <select id="viewas"></select><br>keys <kbd>0</kbd> everyone, <kbd>1</kbd>-<kbd>6</kbd> a player
   </div>
-  <div class="panel"><h3>Lockstep</h3><div id="net"></div></div>
-  <div class="panel"><h3>Selection</h3><div id="sel">none</div></div>
+  <div class="panel" id="replayctl"><h3>Replay</h3>
+    <button id="rp-play">pause</button>
+    speed <select id="rp-speed"><option value="0.5">0.5x</option><option value="1" selected>1x</option><option value="2">2x</option><option value="4">4x</option><option value="8">8x</option><option value="16">16x</option></select>
+    <input id="rp-seek" type="range" min="0" value="0"><div id="rp-pos"></div>
+    <kbd>space</kbd> play/pause
+  </div>
+  <div class="panel" id="netpanel"><h3>Lockstep</h3><div id="net"></div></div>
+  <div class="panel" id="selpanel"><h3>Selection</h3><div id="sel">none</div></div>
   <div class="panel" id="desync"></div>
-  <div class="panel"><h3>Controls</h3>
+  <div class="panel" id="controls"><h3>Controls</h3>
     drag: select &nbsp; right-click: move / gather / attack<br>
     <kbd>B</kbd>+click: build Foundry (Drone)<br>
     <kbd>Q</kbd> train Drone (Hub)<br>

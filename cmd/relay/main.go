@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Quinos2003/lockstep-wars/internal/adapters/inbound/replayhttp"
 	"github.com/Quinos2003/lockstep-wars/internal/adapters/inbound/static"
 	"github.com/Quinos2003/lockstep-wars/internal/adapters/inbound/ws"
 	"github.com/Quinos2003/lockstep-wars/internal/adapters/outbound/entropy"
@@ -51,6 +52,7 @@ func main() {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(svc.Rooms())
 	})
+	(&replayhttp.Handler{Dir: *replays}).Register(mux)
 	mux.Handle("/", static.New(*staticDir))
 
 	srv := &http.Server{Addr: *addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 16 << 10}

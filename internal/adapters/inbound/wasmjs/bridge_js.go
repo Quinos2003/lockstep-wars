@@ -5,13 +5,15 @@ package wasmjs
 import (
 	"syscall/js"
 
+	"github.com/Quinos2003/lockstep-wars/internal/core/domain/replay"
 	"github.com/Quinos2003/lockstep-wars/internal/core/service/session"
 )
 
 // Bridge exposes one session to JavaScript as the global object `lsw`.
 type Bridge struct {
 	s      *session.Session
-	viewAs int // spectator perspective, -1 = everything
+	viewAs int            // spectator perspective, -1 = everything
+	rp     *replay.Player // set in replay mode
 	funcs  []js.Func
 }
 
@@ -93,17 +95,54 @@ func Install() *Bridge {
 		b.s.Issue(c)
 		return ""
 	})
-	reg("state", func([]js.Value) any { return jsonString(BuildStateAs(b.s, b.viewAs).AppendJSON(nil)) })
+	reg("state", func([]js.Value) any {
+		if b.rp != nil {
+			return jsonString(BuildReplayState(b.rp, b.viewAs).AppendJSON(nil))
+		}
+		return jsonString(BuildStateAs(b.s, b.viewAs).AppendJSON(nil))
+	})
+	// loadReplay(Uint8Array) -> "" or error text; switches to replay mode
+	reg("loadReplay", func(a []js.Value) any {
+		buf := make([]byte, a[0].Get("length").Int())
+		js.CopyBytesToGo(buf, a[0])
+		r, err := replay.Decode(buf)
+		if err != nil {
+			return err.Error()
+		}
+		b.rp = replay.NewPlayer(r)
+		b.viewAs = -1
+		return ""
+	})
+	reg("replayStep", func(a []js.Value) any {
+		if b.rp == nil {
+			return 0
+		}
+		return b.rp.Step(a[0].Int())
+	})
+	reg("replaySeek", func(a []js.Value) any {
+		if b.rp != nil {
+			b.rp.Seek(a[0].Int())
+		}
+		return nil
+	})
 	// viewAs(player) picks a spectator's perspective; -1 shows everything.
 	reg("viewAs", func(a []js.Value) any { b.viewAs = a[0].Int(); return nil })
 	reg("map", func([]js.Value) any {
+		if b.rp != nil {
+			return jsonString(BuildMap(b.rp.World()).AppendJSON(nil))
+		}
 		if w := b.s.World(); w != nil {
 			return jsonString(BuildMap(w).AppendJSON(nil))
 		}
 		return js.Null()
 	})
 	reg("fog", func([]js.Value) any {
-		f := FogAs(b.s, b.viewAs)
+		var f []uint8
+		if b.rp != nil {
+			f = ReplayFog(b.rp, b.viewAs)
+		} else {
+			f = FogAs(b.s, b.viewAs)
+		}
 		if f == nil {
 			return js.Null()
 		}

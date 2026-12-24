@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Quinos2003/lockstep-wars/internal/core/domain/protocol"
+	"github.com/Quinos2003/lockstep-wars/internal/core/domain/replay"
 	"github.com/Quinos2003/lockstep-wars/internal/core/domain/sim"
 	"github.com/Quinos2003/lockstep-wars/internal/core/service/session"
 )
@@ -124,5 +125,32 @@ func TestSpectatorCanViewAsAPlayerButPlayersCannot(t *testing.T) {
 	}
 	if BuildStateAs(spec, 9).ViewAs != -1 {
 		t.Fatal("out-of-range perspective not clamped to all")
+	}
+}
+
+func TestReplayState(t *testing.T) {
+	r := replay.Replay{Seed: 4, TickRate: 10, Names: []string{"a", "b", "c"}}
+	for i := uint32(0); i < 40; i++ {
+		r.Bundles = append(r.Bundles, protocol.Bundle{Tick: i})
+	}
+	p := replay.NewPlayer(r)
+	p.Seek(25)
+	v := BuildReplayState(p, -1)
+	if v.Phase != "replay" || v.Tick != 25 || v.Replay.Length != 40 || len(v.Players) != 3 || v.Players[2].Name != "c" {
+		t.Fatalf("%+v", v)
+	}
+	all := len(v.Entities)
+	if as := BuildReplayState(p, 2); as.ViewAs != 2 || len(as.Entities) >= all {
+		t.Fatal("perspective not applied in replay")
+	}
+	if BuildReplayState(p, 7).ViewAs != -1 {
+		t.Fatal("bad perspective not clamped")
+	}
+	var got StateView
+	if err := json.Unmarshal(v.AppendJSON(nil), &got); err != nil || got.Replay == nil || got.Replay.Length != 40 {
+		t.Fatalf("replay JSON: %v %+v", err, got.Replay)
+	}
+	if len(ReplayFog(p, -1)) != sim.MapSize*sim.MapSize {
+		t.Fatal("fog size")
 	}
 }
