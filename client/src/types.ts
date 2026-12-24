@@ -66,7 +66,7 @@ export interface LSW {
   // advance runs at most 50 ticks per call (the bridge clamps it), so a long
   // catch-up is spread over many calls.
   advance(max: number): number;
-  issue(cmd: string): string;
+  issue(cmd: CommandJSON): string;
   state(): string;
   map(): string | null;
   fog(): Uint8Array | null;
