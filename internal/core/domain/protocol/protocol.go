@@ -26,6 +26,7 @@ const (
 	TypeCatchup
 	TypeError
 	TypeCheckpoint
+	TypeDelay
 )
 
 // Spectator is the slot value given to observers.
@@ -147,6 +148,11 @@ type Checkpoint struct {
 	Data []byte
 }
 
+// Delay tells clients the input delay (ticks) to use for new commands.
+// It only changes how far ahead clients schedule; the relay still decides
+// which tick every input lands on, so it cannot affect determinism.
+type Delay struct{ Ticks uint8 }
+
 // Error is a fatal error from the relay.
 type Error struct{ Text string }
 
@@ -162,6 +168,7 @@ func (DesyncReport) Type() Type    { return TypeDesyncReport }
 func (Catchup) Type() Type         { return TypeCatchup }
 func (Error) Type() Type           { return TypeError }
 func (Checkpoint) Type() Type      { return TypeCheckpoint }
+func (Delay) Type() Type           { return TypeDelay }
 
 func (m Hello) encode(w *codec.W) {
 	w.Str(m.Room)
@@ -245,6 +252,8 @@ func (m Catchup) encode(w *codec.W) {
 }
 
 func (m Error) encode(w *codec.W) { w.Str(m.Text) }
+
+func (m Delay) encode(w *codec.W) { w.U8(m.Ticks) }
 
 func (m Checkpoint) encode(w *codec.W) {
 	w.U32(m.Tick)
@@ -352,6 +361,8 @@ func Decode(b []byte) (Message, error) {
 		m = c
 	case TypeError:
 		m = Error{Text: r.StrMax(MaxTextLen)}
+	case TypeDelay:
+		m = Delay{Ticks: r.U8()}
 	case TypeCheckpoint:
 		m = Checkpoint{Tick: r.U32(), Data: r.BytesMax(MaxSnapshotBytes)}
 	default:
