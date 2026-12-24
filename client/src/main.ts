@@ -1,4 +1,5 @@
 import { Input } from "./input";
+import { runLobby } from "./lobby";
 import { Net } from "./net";
 import { COLORS, Renderer } from "./render";
 import { CommandJSON, MapView, StateView } from "./types";
@@ -30,6 +31,44 @@ async function boot(): Promise<void> {
     net.flush();
   });
   net.onStatus = () => ($("net").dataset.status = net.status);
+
+  // Spectators pick whose fog of war to look through (0 = everyone).
+  const viewSel = $("viewas") as HTMLSelectElement;
+  let viewOptions = -1;
+  const setView = (p: number): void => {
+    window.lsw.viewAs(p);
+    viewSel.value = String(p);
+  };
+  viewSel.onchange = () => setView(Number(viewSel.value));
+  window.addEventListener("keydown", (e) => {
+    if (join.spectate || $("spectator").style.display !== "none") {
+      const n = Number(e.key);
+      if (e.key >= "0" && e.key <= "6") setView(n - 1);
+    }
+  });
+  const updateSpectator = (s: StateView): void => {
+    const panel = $("spectator");
+    if (s.slot >= 0 || s.phase !== "playing") {
+      panel.style.display = "none";
+      return;
+    }
+    panel.style.display = "block";
+    const names = (s.players ?? []).map((p) => p.name);
+    if (viewOptions !== names.length) {
+      viewOptions = names.length;
+      const all = document.createElement("option");
+      all.value = "-1";
+      all.textContent = "everyone (no fog)";
+      const opts = names.map((n, i) => {
+        const o = document.createElement("option");
+        o.value = String(i);
+        o.textContent = `${i + 1}: ${n}`;
+        return o;
+      });
+      viewSel.replaceChildren(all, ...opts);
+    }
+    if (document.activeElement !== viewSel && viewSel.value !== String(s.viewAs)) viewSel.value = String(s.viewAs);
+  };
   net.connect();
 
   let map: MapView | null = null;
@@ -66,6 +105,7 @@ async function boot(): Promise<void> {
       }
     }
     input.update(s);
+    updateSpectator(s);
     const fog = s.phase === "playing" ? window.lsw.fog() : null;
     const ghost = input.buildMode ? { tx: input.mouseTile[0], ty: input.mouseTile[1], size: 2 } : null;
     if (map) renderer.draw(s, fog, map.w, input.selected, ghost, input.box());
@@ -79,7 +119,7 @@ async function boot(): Promise<void> {
   requestAnimationFrame(frame);
 
   function hud(s: StateView, status: string, tps: number): void {
-    const me = s.slot >= 0 ? `slot ${s.slot}` : "spectator";
+    const me = s.slot >= 0 ? `slot ${s.slot}` : s.viewAs >= 0 ? `spectating as ${s.players?.[s.viewAs]?.name ?? "?"}` : "spectating";
     let banner = `room ${join.room} · ${me}`;
     if (s.phase === "lobby") banner = `waiting for players (${s.roomSize} needed)…`;
     if (s.phase === "connecting") banner = "connecting…";
@@ -126,7 +166,10 @@ async function boot(): Promise<void> {
   }
 }
 
-boot().catch((e) => {
+if (!params.get("room")) {
+  document.body.classList.add("lobby");
+  runLobby($("lobby"));
+} else boot().catch((e) => {
   $("banner").textContent = "failed to start: " + e;
   console.error(e);
 });
