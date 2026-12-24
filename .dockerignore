@@ -1,0 +1,9 @@
+.git
+.env
+.env.*
+client/node_modules
+client/dist
+replays
+bin
+*.wasm
+*.wasm.gz
