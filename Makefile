@@ -6,6 +6,7 @@ WASM_EXEC := $(firstword $(wildcard $(GOROOT)/lib/wasm/wasm_exec.js $(GOROOT)/mi
 all: test client
 
 vet:
+	@test -z "$$(gofmt -l cmd internal)" || (gofmt -l cmd internal; echo "gofmt needed"; exit 1)
 	go vet ./...
 	GOOS=js GOARCH=wasm go vet ./...
 
