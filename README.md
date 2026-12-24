@@ -54,7 +54,8 @@ Controls (browser client):
 ```
 
 - The sim advances in fixed **ticks** (10 per second). A tick only runs when the client holds the relay's **Bundle** for that tick: the full, ordered list of every player's commands for it.
-- A command issued during tick `t` is scheduled for tick `t + d` where `d` is the **input delay** (default 3 ticks = 300 ms). That hides network latency: by the time tick `t + d` is due, the bundle has usually arrived.
+- A command issued during tick `t` is scheduled for tick `t + d` where `d` is the **input delay** (starts at 3 ticks = 300 ms). That hides network latency: by the time tick `t + d` is due, the bundle has usually arrived.
+- The delay **adapts**: the relay measures each player's lag in ticks (relay closes tick `t`, that player's hash for `t` arrives `n` ticks later), smooths it, and every 2 s sets the room delay to the worst lag plus one tick, between 2 and 10. It rises immediately and falls one tick per update. Clients only use it to choose target ticks; the relay still decides where every input lands, so it cannot cause a desync.
 - The **relay is the single source of ordering**. It closes tick `t` on its own clock and broadcasts the bundle, even if some player sent nothing. An input that arrives after its tick closed is moved to the next open tick. Late inputs therefore cost that player a little responsiveness, never a desync, and one slow player never stalls the room.
 - Clients buffer bundles that arrive early and stall rendering (not the relay) if a bundle is late.
 - Inside a bundle, commands are sorted by `(player, sequence)` before the sim sees them, so arrival order on the wire never matters.
@@ -91,6 +92,7 @@ WebSocket, binary frames. Each frame is a 1-byte message type followed by a litt
 | C→S | `Hash` | tick, 64-bit hash |
 | S→C | `SnapshotRequest` | tick |
 | C→S | `Snapshot` | tick, encoded world snapshot |
+| S→C | `Delay` | new input delay in ticks |
 | S→C | `DesyncReport` | tick, human-readable diff |
 | S→C | `Checkpoint` | verified state snapshot to restore before catching up |
 | S→C | `Catchup` | bundles after the checkpoint (or all, if none yet) |
