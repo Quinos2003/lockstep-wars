@@ -1,0 +1,48 @@
+# Fly.io config for the relay (Mumbai). Nothing here is deployed
+# automatically; see README "Hosting" for the commands.
+#
+# The relay keeps rooms in memory, so run exactly one machine:
+#   fly scale count 1
+app = "lockstep-wars"          # change to your Fly app name
+primary_region = "bom"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  ADDR = "0.0.0.0:8080"
+  STATIC_DIR = "/app/client"
+  REPLAY_DIR = "/data/replays"
+  # Same-origin WebSocket connections are always allowed. List any other
+  # hosts (comma-separated, e.g. a custom domain) that serve the client.
+  ALLOWED_ORIGINS = ""
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # Stop when idle to save cost; an open WebSocket counts as activity, so
+  # a running match keeps the machine up.
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+
+  [http_service.concurrency]
+    type = "connections"
+    soft_limit = 800
+    hard_limit = 1000
+
+  [[http_service.checks]]
+    grace_period = "5s"
+    interval = "30s"
+    method = "GET"
+    path = "/healthz"
+    timeout = "2s"
+
+[[mounts]]
+  source = "replays"
+  destination = "/data"
+  initial_size = "1gb"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"
