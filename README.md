@@ -92,11 +92,14 @@ WebSocket, binary frames. Each frame is a 1-byte message type followed by a litt
 | S→C | `SnapshotRequest` | tick |
 | C→S | `Snapshot` | tick, encoded world snapshot |
 | S→C | `DesyncReport` | tick, human-readable diff |
-| S→C | `Catchup` | all bundles so far (reconnect / late join) |
+| S→C | `Checkpoint` | verified state snapshot to restore before catching up |
+| S→C | `Catchup` | bundles after the checkpoint (or all, if none yet) |
 
 ### Reconnect and late join
 
 The relay keeps the full ordered bundle log for each room. A reconnecting player (resume token) or a late-joining spectator receives `Start` plus `Catchup`, rebuilds the world from the seed, and **fast-forwards** by stepping through every logged bundle without rendering. Because the sim is deterministic the result is identical to the live state; its next hash proves it.
+
+**Checkpoints** keep that cost flat in long matches. Every 30 s the relay asks one player for its encoded state at the latest tick on which every connected player reported the same hash, and keeps it only if it hashes to that agreed value (one client cannot plant a bad state). A reconnect or late join then gets `Start`, `Checkpoint` and only the bundles after it: the client restores the world from the snapshot (`sim.Restore`, which re-encodes to the exact same bytes) and replays at most one interval. Fog-of-war exploration history is not part of the state, so a restored client starts with only its current vision explored.
 
 ### Replays
 
