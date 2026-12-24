@@ -134,6 +134,8 @@ client/             TypeScript canvas renderer + input handling
 
 The browser runs exactly the Go code the tests run. TypeScript only draws state and forwards bytes between the WebSocket and the WASM module.
 
+The WASM build avoids `encoding/json`, `fmt`, `reflect`, `os` and `time` (the bridge writes its JSON by hand and the codec writes bytes by hand), which halves it: 4.7 MB to 2.3 MB, 0.67 MB gzipped. The relay serves the precompressed copy when the browser accepts gzip. An archtest keeps those packages out. TinyGo would shrink it further but is not required.
+
 ## 7. Phases
 
 1. **Spec** (this README).
