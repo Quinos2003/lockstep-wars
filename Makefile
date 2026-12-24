@@ -1,7 +1,7 @@
 GOROOT := $(shell go env GOROOT)
 WASM_EXEC := $(firstword $(wildcard $(GOROOT)/lib/wasm/wasm_exec.js $(GOROOT)/misc/wasm/wasm_exec.js))
 
-.PHONY: all test vet wasm client run clean smoke
+.PHONY: all test vet wasm client run clean smoke docker
 
 all: test client
 
@@ -29,6 +29,9 @@ run:
 # Two headless players (the real WASM build in Node) against a running relay.
 smoke:
 	node client/smoke/smoke.mjs
+
+docker:
+	docker build -t lockstep-wars .
 
 clean:
 	rm -rf client/dist bin replays
