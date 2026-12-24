@@ -1,0 +1,79 @@
+// Shapes produced by internal/adapters/inbound/wasmjs/view.go.
+
+export interface EntityView {
+  id: number;
+  owner: number; // -1 for neutral ore
+  kind: "hub" | "foundry" | "ore" | "drone" | "warden" | "spark";
+  x: number; // raw Q16.16
+  y: number;
+  hp: number;
+  maxHp: number;
+  size: number;
+  ox: number;
+  oy: number;
+  order: string;
+  progress: number;
+  buildTicks: number;
+  queue: number;
+  queuePct: number;
+  carry: number;
+  amount: number;
+}
+
+export interface PlayerView {
+  name: string;
+  ore: number;
+  alive: boolean;
+}
+
+export interface StateView {
+  phase: "connecting" | "lobby" | "playing" | "failed";
+  slot: number; // -1 spectator
+  token: string;
+  tick: number;
+  pending: number;
+  hash: string;
+  players: PlayerView[] | null;
+  entities: EntityView[] | null;
+  winner: number;
+  desync?: { tick: number; lines: string[] };
+  error?: string;
+  roomSize: number;
+}
+
+export interface MapView {
+  w: number;
+  h: number;
+  terrain: number[];
+}
+
+export interface CommandJSON {
+  kind: "move" | "attack" | "gather" | "build" | "train" | "stop";
+  units: number[];
+  target?: number;
+  x?: number;
+  y?: number;
+  build?: "foundry" | "drone" | "warden" | "spark";
+}
+
+export interface LSW {
+  join(room: string, name: string, players: number, token: string, spectate: boolean, desyncAt: number): void;
+  onFrame(frame: Uint8Array): string;
+  takeOutbox(): Uint8Array<ArrayBuffer>[];
+  advance(max: number): number;
+  issue(cmd: string): string;
+  state(): string;
+  map(): string | null;
+  fog(): Uint8Array | null;
+  pending(): number;
+}
+
+declare global {
+  interface Window {
+    lsw: LSW;
+    lswReady?: () => void;
+    Go: new () => { importObject: WebAssembly.Imports; run(inst: WebAssembly.Instance): Promise<void> };
+  }
+}
+
+export const FIX = 65536;
