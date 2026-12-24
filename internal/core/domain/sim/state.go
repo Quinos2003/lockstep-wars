@@ -73,6 +73,11 @@ func encodeEntity(c *codec.W, e *Entity) {
 	c.I32(e.Amount)
 }
 
+// minEntityBytes is a lower bound on one encoded entity (all fixed-size
+// fields, empty path and queue). The decoder uses it to refuse entity
+// counts the input could not possibly hold before allocating.
+const minEntityBytes = 78
+
 // Hash returns the FNV-1a 64 hash of the canonical state.
 func (w *World) Hash() uint64 { return HashBytes(w.EncodeState()) }
 
@@ -115,9 +120,10 @@ func DecodeSnapshot(b []byte) (Snapshot, error) {
 		s.Players = append(s.Players, Player{Ore: r.I32(), Alive: r.Bool()})
 	}
 	ne := r.U32()
-	if uint64(ne) > uint64(len(r.B)) {
-		return Snapshot{}, ErrBadSnapshot
+	if uint64(ne)*minEntityBytes > uint64(len(r.B)) {
+		return Snapshot{}, ErrBadSnapshot // cap before allocating
 	}
+	s.Entities = make([]Entity, 0, ne)
 	for i := uint32(0); i < ne && r.Err == nil; i++ {
 		var e Entity
 		e.ID = EntityID(r.U32())
