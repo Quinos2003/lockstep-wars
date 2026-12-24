@@ -141,6 +141,8 @@ type Entity struct {
 	Phase     uint8
 	Path      []int32 // tile indices still to walk
 	Pathed    bool    // a path has been computed for the current goal
+	Flow      bool    // moving as part of a group, following a flow field
+	Spread    int32   // group arrival radius in tiles
 	Repath    int32   // ticks until the path is recomputed
 	Cooldown  int32
 	Carry     int32
