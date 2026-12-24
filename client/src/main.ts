@@ -1,5 +1,7 @@
 import { Input } from "./input";
 import { runLobby } from "./lobby";
+import { runReplay } from "./replay";
+import { loadWasm } from "./wasm";
 import { Net } from "./net";
 import { COLORS, Renderer } from "./render";
 import { CommandJSON, MapView, StateView } from "./types";
@@ -16,11 +18,7 @@ const join = {
 const $ = (id: string) => document.getElementById(id)!;
 
 async function boot(): Promise<void> {
-  const go = new window.Go();
-  const ready = new Promise<void>((resolve) => (window.lswReady = resolve));
-  const result = await WebAssembly.instantiateStreaming(fetch("sim.wasm"), go.importObject);
-  void go.run(result.instance);
-  await ready;
+  await loadWasm();
 
   const canvas = $("view") as HTMLCanvasElement;
   const renderer = new Renderer(canvas.getContext("2d")!);
@@ -166,10 +164,21 @@ async function boot(): Promise<void> {
   }
 }
 
-if (!params.get("room")) {
-  document.body.classList.add("lobby");
-  runLobby($("lobby"));
-} else boot().catch((e) => {
+const fail = (e: unknown): void => {
   $("banner").textContent = "failed to start: " + e;
   console.error(e);
-});
+};
+
+const replayName = params.get("replay");
+if (replayName) {
+  fetch("/replays/" + encodeURIComponent(replayName))
+    .then((r) => {
+      if (!r.ok) throw new Error(`replay not found (${r.status})`);
+      return r.arrayBuffer();
+    })
+    .then((b) => runReplay(new Uint8Array(b), replayName))
+    .catch(fail);
+} else if (!params.get("room")) {
+  document.body.classList.add("lobby");
+  runLobby($("lobby"), (data, name) => runReplay(data, name).catch(fail));
+} else boot().catch(fail);
