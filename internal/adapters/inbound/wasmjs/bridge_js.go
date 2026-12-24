@@ -209,7 +209,43 @@ func Install() *Bridge {
 		}
 		return errText(b.api.Issue(c))
 	})
-	reg("state", func([]js.Value) any { return jsonString(BuildStateAs(b.api.S, b.viewAs).AppendJSON(nil)) })
+	reg("state", func([]js.Value) any {
+		if b.api.RP != nil {
+			return jsonString(BuildReplayState(b.api.RP, b.viewAs).AppendJSON(nil))
+		}
+		return jsonString(BuildStateAs(b.api.S, b.viewAs).AppendJSON(nil))
+	})
+	// loadReplay(Uint8Array) -> "" or error text; switches to replay mode
+	reg("loadReplay", func(a []js.Value) any {
+		if len(a) != 1 || !isUint8Array(a[0]) {
+			return "bad arguments: want one Uint8Array"
+		}
+		n := a[0].Get("length").Int()
+		if n > MaxReplayBytes {
+			return ErrBadArgs.Error()
+		}
+		buf := make([]byte, n)
+		js.CopyBytesToGo(buf, a[0])
+		if err := b.api.LoadReplay(buf); err != nil {
+			return err.Error()
+		}
+		b.viewAs = -1
+		return ""
+	})
+	// replayStep(n) -> ticks run, at most MaxAdvancePerCall
+	reg("replayStep", func(a []js.Value) any {
+		if msg := badArgs(a, js.TypeNumber); msg != "" {
+			return msg
+		}
+		return b.api.ReplayStep(a[0].Int())
+	})
+	// replaySeek(tick) -> ticks still to go; call again until 0
+	reg("replaySeek", func(a []js.Value) any {
+		if msg := badArgs(a, js.TypeNumber); msg != "" {
+			return msg
+		}
+		return b.api.ReplaySeek(a[0].Int())
+	})
 	// viewAs(player) picks a spectator's perspective; -1 shows everything.
 	// Out-of-range values show everything; players always see their own.
 	reg("viewAs", func(a []js.Value) any {
@@ -220,13 +256,21 @@ func Install() *Bridge {
 		return ""
 	})
 	reg("map", func([]js.Value) any {
+		if b.api.RP != nil {
+			return jsonString(BuildMap(b.api.RP.World()).AppendJSON(nil))
+		}
 		if w := b.api.S.World(); w != nil {
 			return jsonString(BuildMap(w).AppendJSON(nil))
 		}
 		return js.Null()
 	})
 	reg("fog", func([]js.Value) any {
-		f := FogAs(b.api.S, b.viewAs)
+		var f []uint8
+		if b.api.RP != nil {
+			f = ReplayFog(b.api.RP, b.viewAs)
+		} else {
+			f = FogAs(b.api.S, b.viewAs)
+		}
 		if f == nil {
 			return js.Null()
 		}
