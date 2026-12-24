@@ -286,7 +286,9 @@ func TestDesyncIsDetectedAndReported(t *testing.T) {
 // back with their token, fast-forward through the input log and end up in
 // exactly the same state as everyone else.
 func TestReconnectFastForwards(t *testing.T) {
-	h := newHarness(t)
+	cfg := relay.DefaultConfig()
+	cfg.CheckpointEvery = 0 // full-log path; checkpoints are tested separately
+	h := newHarnessWith(t, cfg)
 	a := h.join("rc", "a", 2, "", false, session.Options{})
 	b := h.join("rc", "b", 2, "", false, session.Options{})
 	h.steps(200)
