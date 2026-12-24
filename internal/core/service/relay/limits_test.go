@@ -148,3 +148,19 @@ func TestNamesAndRoomsAreSanitised(t *testing.T) {
 		t.Fatalf("name not sanitised: %q", n)
 	}
 }
+
+func TestRoomsListIsSortedAndDescribesRooms(t *testing.T) {
+	h := newHarness(t)
+	hello(h, "zeta", "z", "")
+	hello(h, "alpha", "a1", "")
+	hello(h, "alpha", "a2", "")
+	hello(h, "alpha", "w", "") // full and started: spectator
+	rooms := h.relay.Rooms()
+	if len(rooms) != 2 || rooms[0].ID != "alpha" || rooms[1].ID != "zeta" {
+		t.Fatalf("rooms %+v", rooms)
+	}
+	a := rooms[0]
+	if !a.Started || a.Size != 2 || a.Connected != 2 || a.Spectators != 1 || len(a.Players) != 2 || a.Players[1] != "a2" {
+		t.Fatalf("alpha %+v", a)
+	}
+}

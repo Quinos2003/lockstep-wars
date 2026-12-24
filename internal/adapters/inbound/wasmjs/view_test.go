@@ -103,3 +103,26 @@ func TestHandWrittenJSONMatchesStruct(t *testing.T) {
 		t.Fatalf("empty state: %v %+v", err, e)
 	}
 }
+
+func TestSpectatorCanViewAsAPlayerButPlayersCannot(t *testing.T) {
+	spec := playing(t, protocol.Spectator)
+	asP1 := BuildStateAs(spec, 1)
+	if asP1.ViewAs != 1 {
+		t.Fatalf("viewAs %d", asP1.ViewAs)
+	}
+	for _, e := range asP1.Entities {
+		if e.Owner == 0 {
+			t.Fatal("player 0 visible from player 1's start position")
+		}
+	}
+	if FogAs(spec, 1)[0] == sim.FogVisible && FogAs(spec, -1)[0] != sim.FogVisible {
+		t.Fatal("fog perspective mixed up")
+	}
+	p0 := playing(t, 0)
+	if v := BuildStateAs(p0, 1); v.ViewAs != 0 {
+		t.Fatal("a player switched perspective")
+	}
+	if BuildStateAs(spec, 9).ViewAs != -1 {
+		t.Fatal("out-of-range perspective not clamped to all")
+	}
+}

@@ -7,7 +7,9 @@ package relay
 
 import (
 	"crypto/subtle"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/Quinos2003/lockstep-wars/internal/core/domain/protocol"
@@ -129,13 +131,15 @@ type hashEntry struct {
 
 // RoomInfo is a read-only view used by adapters and tests.
 type RoomInfo struct {
-	ID        string
-	Size      int
-	Started   bool
-	Tick      uint32
-	Connected int
-	Desynced  bool
-	DesyncAt  uint32
+	ID         string   `json:"id"`
+	Size       int      `json:"size"`
+	Started    bool     `json:"started"`
+	Tick       uint32   `json:"tick"`
+	Connected  int      `json:"connected"`
+	Players    []string `json:"players"`
+	Spectators int      `json:"spectators"`
+	Desynced   bool     `json:"desynced"`
+	DesyncAt   uint32   `json:"desyncAt"`
 }
 
 // Rooms lists rooms, for status pages and tests.
@@ -151,8 +155,10 @@ func (s *Service) Rooms() []RoomInfo {
 			}
 		}
 		out = append(out, RoomInfo{ID: r.id, Size: r.size, Started: r.started, Tick: r.nextTick,
-			Connected: c, Desynced: r.desynced, DesyncAt: r.desyncTick})
+			Connected: c, Players: r.names(), Spectators: len(r.spectators),
+			Desynced: r.desynced, DesyncAt: r.desyncTick})
 	}
+	slices.SortFunc(out, func(a, b RoomInfo) int { return strings.Compare(a.ID, b.ID) })
 	return out
 }
 
