@@ -1,3 +1,3 @@
 module github.com/Quinos2003/lockstep-wars
 
-go 1.24
+go 1.26
