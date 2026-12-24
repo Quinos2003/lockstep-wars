@@ -112,6 +112,8 @@ func (s *Session) HandleFrame(frame []byte) error {
 		s.snapshots = [snapshotRing]snapshot{}
 		s.haveBundle = false
 		s.state = StatePlaying
+	case protocol.Checkpoint:
+		s.restore(m)
 	case protocol.Bundle:
 		s.addBundle(m)
 	case protocol.Catchup:
@@ -132,6 +134,25 @@ func (s *Session) HandleFrame(frame []byte) error {
 		return ErrUnexpected
 	}
 	return nil
+}
+
+// restore jumps the world to a relay checkpoint (state after tick
+// cp.Tick), so only later bundles need replaying.
+func (s *Session) restore(cp protocol.Checkpoint) {
+	if s.world == nil || cp.Tick < s.world.Tick {
+		return
+	}
+	w, err := sim.Restore(cp.Data)
+	if err != nil || w.Tick != cp.Tick+1 || w.Seed != s.seed {
+		return // fall back to replaying from tick 0
+	}
+	s.world = w
+	for t := range s.bundles {
+		if t < w.Tick {
+			delete(s.bundles, t)
+		}
+	}
+	s.snapshots[cp.Tick%snapshotRing] = snapshot{tick: cp.Tick, valid: true, data: cp.Data}
 }
 
 func (s *Session) addBundle(b protocol.Bundle) {
