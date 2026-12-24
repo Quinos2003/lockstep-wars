@@ -2,6 +2,7 @@ package wasmjs
 
 import (
 	"encoding/json"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -11,17 +12,17 @@ import (
 	"github.com/Quinos2003/lockstep-wars/internal/core/service/session"
 )
 
-func TestParseCommand(t *testing.T) {
-	c, err := ParseCommand(`{"kind":"build","units":[4],"x":10,"y":12,"build":"foundry"}`)
+func TestToCommand(t *testing.T) {
+	c, err := ToCommand(CommandArgs{Kind: "build", Units: []uint32{4}, X: 10, Y: 12, Build: "foundry"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if c.Kind != sim.CmdBuild || c.Units[0] != 4 || c.X != 10 || c.Build != sim.KindFoundry {
 		t.Fatalf("%+v", c)
 	}
-	for _, bad := range []string{`{"kind":"fly"}`, `{"kind":"train","build":"dragon"}`, `nope`} {
-		if _, err := ParseCommand(bad); err == nil {
-			t.Errorf("accepted %s", bad)
+	for _, bad := range []CommandArgs{{Kind: "fly"}, {Kind: "train", Build: "dragon"}, {}} {
+		if _, err := ToCommand(bad); err == nil {
+			t.Errorf("accepted %+v", bad)
 		}
 	}
 }
@@ -60,21 +61,56 @@ func TestStateHidesEnemiesInFog(t *testing.T) {
 	if enemies == 0 {
 		t.Fatal("spectator should see every player")
 	}
-	if _, err := json.Marshal(v); err != nil {
+	var m MapView
+	if err := json.Unmarshal(BuildMap(s.World()).AppendJSON(nil), &m); err != nil {
 		t.Fatal(err)
 	}
-	m, _ := json.Marshal(BuildMap(s.World()))
-	if len(m) < sim.MapSize*sim.MapSize {
+	if m.W != sim.MapSize || len(m.Terrain) != sim.MapSize*sim.MapSize {
 		t.Fatal("terrain not encoded as a number array")
 	}
 }
 
-func TestParseCommandsChunksLargeSelections(t *testing.T) {
-	units := make([]string, 150)
-	for i := range units {
-		units[i] = strconv.Itoa(i + 1)
+// The hand-written JSON must decode, with encoding/json, to exactly the
+// struct it was written from, including hostile strings.
+func TestHandWrittenJSONMatchesStruct(t *testing.T) {
+	s := playing(t, 0)
+	for i := uint32(0); i < 30; i++ {
+		if err := s.HandleFrame(protocol.Encode(protocol.Bundle{Tick: i})); err != nil {
+			t.Fatal(err)
+		}
 	}
-	cmds, err := ParseCommands(`{"kind":"move","units":[` + strings.Join(units, ",") + `],"x":3,"y":4}`)
+	s.Advance(100)
+	v := BuildState(s)
+	v.Players[0].Name = "q\"uote \\ back\x01\x1fctl \u2028ls <tag> \xff bad"
+	v.Desync = &DesyncView{Tick: 3, Lines: []string{"a\nb", ""}}
+	v.Error = "e"
+	var got StateView
+	if err := json.Unmarshal(v.AppendJSON(nil), &got); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	want := v
+	want.Players = append([]PlayerView(nil), v.Players...)
+	want.Players[0].Name = strings.ToValidUTF8(v.Players[0].Name, "\ufffd")
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("round trip mismatch\n got %+v\nwant %+v", got, want)
+	}
+	empty := BuildState(session.New(session.Options{}))
+	var e StateView
+	if err := json.Unmarshal(empty.AppendJSON(nil), &e); err != nil || e.Phase != "connecting" {
+		t.Fatalf("empty state: %v %+v", err, e)
+	}
+}
+
+func ids(n int) []uint32 {
+	units := make([]uint32, n)
+	for i := range units {
+		units[i] = uint32(i + 1)
+	}
+	return units
+}
+
+func TestToCommandsChunksLargeSelections(t *testing.T) {
+	cmds, err := ToCommands(CommandArgs{Kind: "move", Units: ids(150), X: 3, Y: 4})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,11 +125,7 @@ func TestParseCommandsChunksLargeSelections(t *testing.T) {
 func TestAPIIssueSendsEveryChunk(t *testing.T) {
 	a := &API{S: playing(t, 0)}
 	a.S.TakeOutbox()
-	units := make([]string, 150)
-	for i := range units {
-		units[i] = strconv.Itoa(i + 1)
-	}
-	if err := a.Issue(`{"kind":"stop","units":[` + strings.Join(units, ",") + `]}`); err != nil {
+	if err := a.Issue(CommandArgs{Kind: "stop", Units: ids(150)}); err != nil {
 		t.Fatal(err)
 	}
 	var sizes []int
@@ -109,8 +141,14 @@ func TestAPIIssueSendsEveryChunk(t *testing.T) {
 	if len(sizes) != 3 || sizes[0] != 64 || sizes[1] != 64 || sizes[2] != 22 {
 		t.Fatalf("inputs with %v units", sizes)
 	}
-	if err := a.Issue(`{"kind":"stop","units":[]}`); err == nil {
+	if err := a.Issue(CommandArgs{Kind: "stop", Units: []uint32{}}); err == nil {
 		t.Fatal("an order with no units was not reported")
+	}
+	if err := a.Issue(CommandArgs{Kind: "stop", Units: ids(sim.MaxUnits + 1)}); err != ErrBadArgs {
+		t.Fatalf("selection over sim.MaxUnits: err %v", err)
+	}
+	if len(a.S.TakeOutbox()) != 0 {
+		t.Fatal("a refused order still sent inputs")
 	}
 }
 
