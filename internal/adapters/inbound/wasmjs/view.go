@@ -110,6 +110,7 @@ type StateView struct {
 	Error    string       `json:"error,omitempty"`
 	RoomSize int          `json:"roomSize"`
 	Delay    int          `json:"delay"`
+	ViewAs   int          `json:"viewAs"`
 }
 
 // DesyncView is the relay's report.
@@ -148,7 +149,24 @@ func viewer(s *session.Session) int {
 // BuildState renders the session for the client. Enemy units and buildings
 // outside the local player's current vision are left out (fog of war); ore
 // and terrain are shown once explored.
-func BuildState(s *session.Session) StateView {
+// perspective is whose fog the view uses. Players always see their own;
+// a spectator may pick any player (viewAs) or -1 for everything.
+func perspective(s *session.Session, viewAs int) int {
+	me := viewer(s)
+	if me >= 0 {
+		return me
+	}
+	if w := s.World(); w != nil && viewAs >= 0 && viewAs < len(w.Players) {
+		return viewAs
+	}
+	return -1
+}
+
+// BuildState renders the session from the default perspective.
+func BuildState(s *session.Session) StateView { return BuildStateAs(s, -1) }
+
+// BuildStateAs renders the session; viewAs only matters for spectators.
+func BuildStateAs(s *session.Session, viewAs int) StateView {
 	v := StateView{Phase: phaseName(s.State()), Slot: viewer(s), Token: s.Token(), Winner: -1,
 		Error: s.Err(), RoomSize: int(s.RoomSize()), Delay: s.Delay()}
 	if r := s.Desync(); r != nil {
@@ -170,7 +188,8 @@ func BuildState(s *session.Session) StateView {
 		}
 		v.Players = append(v.Players, PlayerView{Name: name, Ore: p.Ore, Alive: p.Alive})
 	}
-	me := viewer(s)
+	me := perspective(s, viewAs)
+	v.ViewAs = me
 	for _, e := range w.Entities {
 		fog := w.Fog.At(me, sim.TileOf(e.Pos))
 		switch {
@@ -207,12 +226,15 @@ func BuildMap(w *sim.World) MapView {
 }
 
 // Fog returns the local player's fog grid (all visible for spectators).
-func Fog(s *session.Session) []uint8 {
+func Fog(s *session.Session) []uint8 { return FogAs(s, -1) }
+
+// FogAs returns the fog grid for the chosen perspective.
+func FogAs(s *session.Session, viewAs int) []uint8 {
 	w := s.World()
 	if w == nil {
 		return nil
 	}
-	me := viewer(s)
+	me := perspective(s, viewAs)
 	if me < 0 || me >= len(w.Fog.Vis) {
 		out := make([]uint8, w.Grid.W*w.Grid.H)
 		for i := range out {
@@ -283,6 +305,7 @@ func (v StateView) AppendJSON(b []byte) []byte {
 	}
 	w.kint("roomSize", int64(v.RoomSize))
 	w.kint("delay", int64(v.Delay))
+	w.kint("viewAs", int64(v.ViewAs))
 	w.close('}')
 	return w.b
 }

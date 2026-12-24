@@ -10,8 +10,9 @@ import (
 
 // Bridge exposes one session to JavaScript as the global object `lsw`.
 type Bridge struct {
-	s     *session.Session
-	funcs []js.Func
+	s      *session.Session
+	viewAs int // spectator perspective, -1 = everything
+	funcs  []js.Func
 }
 
 // jsonString hands a hand-written JSON document to JS as a string.
@@ -25,7 +26,7 @@ func bytesToJS(b []byte) js.Value {
 
 // Install registers the `lsw` global. Call once from main.
 func Install() *Bridge {
-	b := &Bridge{s: session.New(session.Options{})}
+	b := &Bridge{s: session.New(session.Options{}), viewAs: -1}
 	api := js.Global().Get("Object").New()
 	reg := func(name string, f func(args []js.Value) any) {
 		fn := js.FuncOf(func(this js.Value, args []js.Value) any { return f(args) })
@@ -92,7 +93,9 @@ func Install() *Bridge {
 		b.s.Issue(c)
 		return ""
 	})
-	reg("state", func([]js.Value) any { return jsonString(BuildState(b.s).AppendJSON(nil)) })
+	reg("state", func([]js.Value) any { return jsonString(BuildStateAs(b.s, b.viewAs).AppendJSON(nil)) })
+	// viewAs(player) picks a spectator's perspective; -1 shows everything.
+	reg("viewAs", func(a []js.Value) any { b.viewAs = a[0].Int(); return nil })
 	reg("map", func([]js.Value) any {
 		if w := b.s.World(); w != nil {
 			return jsonString(BuildMap(w).AppendJSON(nil))
@@ -100,7 +103,7 @@ func Install() *Bridge {
 		return js.Null()
 	})
 	reg("fog", func([]js.Value) any {
-		f := Fog(b.s)
+		f := FogAs(b.s, b.viewAs)
 		if f == nil {
 			return js.Null()
 		}
