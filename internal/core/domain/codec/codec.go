@@ -2,10 +2,7 @@
 // canonical state encoding, the wire protocol and replay files.
 package codec
 
-import (
-	"encoding/binary"
-	"errors"
-)
+import "errors"
 
 // ErrShort is returned when a buffer ends before a value is complete.
 var ErrShort = errors.New("codec: short buffer")
@@ -13,10 +10,13 @@ var ErrShort = errors.New("codec: short buffer")
 // W appends values to a byte slice.
 type W struct{ B []byte }
 
-func (w *W) U8(v uint8)   { w.B = append(w.B, v) }
-func (w *W) U16(v uint16) { w.B = binary.LittleEndian.AppendUint16(w.B, v) }
-func (w *W) U32(v uint32) { w.B = binary.LittleEndian.AppendUint32(w.B, v) }
-func (w *W) U64(v uint64) { w.B = binary.LittleEndian.AppendUint64(w.B, v) }
+func (w *W) U8(v uint8) { w.B = append(w.B, v) }
+
+// Byte order is written out by hand instead of using encoding/binary,
+// which pulls reflect into the WASM build.
+func (w *W) U16(v uint16) { w.B = append(w.B, byte(v), byte(v>>8)) }
+func (w *W) U32(v uint32) { w.B = append(w.B, byte(v), byte(v>>8), byte(v>>16), byte(v>>24)) }
+func (w *W) U64(v uint64) { w.U32(uint32(v)); w.U32(uint32(v >> 32)) }
 func (w *W) I32(v int32)  { w.U32(uint32(v)) }
 func (w *W) I64(v int64)  { w.U64(uint64(v)) }
 
@@ -71,7 +71,7 @@ func (r *R) U16() uint16 {
 	if b == nil {
 		return 0
 	}
-	return binary.LittleEndian.Uint16(b)
+	return uint16(b[0]) | uint16(b[1])<<8
 }
 
 func (r *R) U32() uint32 {
@@ -79,7 +79,7 @@ func (r *R) U32() uint32 {
 	if b == nil {
 		return 0
 	}
-	return binary.LittleEndian.Uint32(b)
+	return uint32(b[0]) | uint32(b[1])<<8 | uint32(b[2])<<16 | uint32(b[3])<<24
 }
 
 func (r *R) U64() uint64 {
@@ -87,7 +87,8 @@ func (r *R) U64() uint64 {
 	if b == nil {
 		return 0
 	}
-	return binary.LittleEndian.Uint64(b)
+	return uint64(b[0]) | uint64(b[1])<<8 | uint64(b[2])<<16 | uint64(b[3])<<24 |
+		uint64(b[4])<<32 | uint64(b[5])<<40 | uint64(b[6])<<48 | uint64(b[7])<<56
 }
 
 func (r *R) I32() int32 { return int32(r.U32()) }
