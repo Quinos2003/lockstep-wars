@@ -1,0 +1,14 @@
+{
+  "name": "lockstep-wars-client",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit && esbuild src/main.ts --bundle --format=esm --target=es2020 --outfile=dist/app.js && cp index.html dist/index.html"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "typescript": "7.1.2"
+  }
+}
