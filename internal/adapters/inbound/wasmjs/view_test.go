@@ -2,6 +2,8 @@ package wasmjs
 
 import (
 	"encoding/json"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/Quinos2003/lockstep-wars/internal/core/domain/protocol"
@@ -9,18 +11,22 @@ import (
 	"github.com/Quinos2003/lockstep-wars/internal/core/service/session"
 )
 
-func TestParseCommand(t *testing.T) {
-	c, err := ParseCommand(`{"kind":"build","units":[4],"x":10,"y":12,"build":"foundry"}`)
+func TestToCommand(t *testing.T) {
+	c, err := ToCommand(CommandArgs{Kind: "build", Units: []uint32{4}, X: 10, Y: 12, Build: "foundry"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if c.Kind != sim.CmdBuild || c.Units[0] != 4 || c.X != 10 || c.Build != sim.KindFoundry {
 		t.Fatalf("%+v", c)
 	}
-	for _, bad := range []string{`{"kind":"fly"}`, `{"kind":"train","build":"dragon"}`, `nope`} {
-		if _, err := ParseCommand(bad); err == nil {
-			t.Errorf("accepted %s", bad)
+	for _, bad := range []CommandArgs{{Kind: "fly"}, {Kind: "train", Build: "dragon"}, {}} {
+		if _, err := ToCommand(bad); err == nil {
+			t.Errorf("accepted %+v", bad)
 		}
+	}
+	many := make([]uint32, 100)
+	if c, _ := ToCommand(CommandArgs{Kind: "stop", Units: many}); len(c.Units) != sim.MaxCmdUnits {
+		t.Fatal("unit list not capped")
 	}
 }
 
@@ -58,11 +64,42 @@ func TestStateHidesEnemiesInFog(t *testing.T) {
 	if enemies == 0 {
 		t.Fatal("spectator should see every player")
 	}
-	if _, err := json.Marshal(v); err != nil {
+	var m MapView
+	if err := json.Unmarshal(BuildMap(s.World()).AppendJSON(nil), &m); err != nil {
 		t.Fatal(err)
 	}
-	m, _ := json.Marshal(BuildMap(s.World()))
-	if len(m) < sim.MapSize*sim.MapSize {
+	if m.W != sim.MapSize || len(m.Terrain) != sim.MapSize*sim.MapSize {
 		t.Fatal("terrain not encoded as a number array")
+	}
+}
+
+// The hand-written JSON must decode, with encoding/json, to exactly the
+// struct it was written from, including hostile strings.
+func TestHandWrittenJSONMatchesStruct(t *testing.T) {
+	s := playing(t, 0)
+	for i := uint32(0); i < 30; i++ {
+		if err := s.HandleFrame(protocol.Encode(protocol.Bundle{Tick: i})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Advance(100)
+	v := BuildState(s)
+	v.Players[0].Name = "q\"uote \\ back\x01\x1fctl \u2028ls <tag> \xff bad"
+	v.Desync = &DesyncView{Tick: 3, Lines: []string{"a\nb", ""}}
+	v.Error = "e"
+	var got StateView
+	if err := json.Unmarshal(v.AppendJSON(nil), &got); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	want := v
+	want.Players = append([]PlayerView(nil), v.Players...)
+	want.Players[0].Name = strings.ToValidUTF8(v.Players[0].Name, "\ufffd")
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("round trip mismatch\n got %+v\nwant %+v", got, want)
+	}
+	empty := BuildState(session.New(session.Options{}))
+	var e StateView
+	if err := json.Unmarshal(empty.AppendJSON(nil), &e); err != nil || e.Phase != "connecting" {
+		t.Fatalf("empty state: %v %+v", err, e)
 	}
 }

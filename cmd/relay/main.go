@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Quinos2003/lockstep-wars/internal/adapters/inbound/static"
 	"github.com/Quinos2003/lockstep-wars/internal/adapters/inbound/ws"
 	"github.com/Quinos2003/lockstep-wars/internal/adapters/outbound/entropy"
 	"github.com/Quinos2003/lockstep-wars/internal/adapters/outbound/replayfs"
@@ -24,7 +25,7 @@ import (
 
 func main() {
 	addr := flag.String("addr", envOr("ADDR", "127.0.0.1:8080"), "listen address")
-	static := flag.String("static", envOr("STATIC_DIR", "client/dist"), "directory with the built browser client")
+	staticDir := flag.String("static", envOr("STATIC_DIR", "client/dist"), "directory with the built browser client")
 	replays := flag.String("replays", envOr("REPLAY_DIR", "replays"), "directory for replay files")
 	origins := flag.String("origins", os.Getenv("ALLOWED_ORIGINS"), "comma-separated extra allowed WebSocket origins")
 	delay := flag.Int("delay", 3, "input delay in ticks")
@@ -50,7 +51,7 @@ func main() {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(svc.Rooms())
 	})
-	mux.Handle("/", noCache(http.FileServer(http.Dir(*static))))
+	mux.Handle("/", static.New(*staticDir))
 
 	srv := &http.Server{Addr: *addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 16 << 10}
 
@@ -72,7 +73,7 @@ func main() {
 	}()
 
 	go func() {
-		logger.Printf("listening on %s, serving %s", *addr, *static)
+		logger.Printf("listening on %s, serving %s", *addr, *staticDir)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Fatalf("listen: %v", err)
 		}
@@ -91,12 +92,4 @@ func envOr(key, def string) string {
 		return v
 	}
 	return def
-}
-
-// noCache keeps local development simple: rebuilt WASM is always fetched.
-func noCache(h http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-cache")
-		h.ServeHTTP(w, r)
-	})
 }

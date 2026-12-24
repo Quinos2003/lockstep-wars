@@ -45,3 +45,20 @@ func TestHugeLengthPrefix(t *testing.T) {
 		t.Fatal("expected error for oversized length")
 	}
 }
+
+// The hand-written byte order must match little-endian exactly: state
+// hashes and replay files depend on it.
+func TestLittleEndianLayout(t *testing.T) {
+	var w W
+	w.U16(0x0102)
+	w.U32(0x03040506)
+	w.U64(0x0708090a0b0c0d0e)
+	want := []byte{2, 1, 6, 5, 4, 3, 0x0e, 0x0d, 0x0c, 0x0b, 0x0a, 9, 8, 7}
+	if !bytes.Equal(w.B, want) {
+		t.Fatalf("got % x", w.B)
+	}
+	r := R{B: want}
+	if r.U16() != 0x0102 || r.U32() != 0x03040506 || r.U64() != 0x0708090a0b0c0d0e {
+		t.Fatal("read back mismatch")
+	}
+}

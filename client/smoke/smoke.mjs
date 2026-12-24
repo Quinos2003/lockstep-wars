@@ -71,7 +71,7 @@ class Player {
     const ores = (s.entities || []).filter((e) => e.kind === "ore");
     if (!mine.length || !hub || !ores.length) return;
     ores.sort((a, b) => Math.hypot(a.x - hub.x, a.y - hub.y) - Math.hypot(b.x - hub.x, b.y - hub.y));
-    this.lsw.issue(JSON.stringify({ kind: "gather", units: mine.map((e) => e.id), target: ores[0].id }));
+    this.lsw.issue({ kind: "gather", units: mine.map((e) => e.id), target: ores[0].id });
     this.flush();
   }
 }

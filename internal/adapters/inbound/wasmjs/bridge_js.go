@@ -3,7 +3,6 @@
 package wasmjs
 
 import (
-	"encoding/json"
 	"syscall/js"
 
 	"github.com/Quinos2003/lockstep-wars/internal/core/service/session"
@@ -15,13 +14,8 @@ type Bridge struct {
 	funcs []js.Func
 }
 
-func toJSON(v any) js.Value {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return js.ValueOf("{}")
-	}
-	return js.ValueOf(string(b))
-}
+// jsonString hands a hand-written JSON document to JS as a string.
+func jsonString(b []byte) js.Value { return js.ValueOf(string(b)) }
 
 func bytesToJS(b []byte) js.Value {
 	arr := js.Global().Get("Uint8Array").New(len(b))
@@ -65,19 +59,43 @@ func Install() *Bridge {
 	})
 	// advance(max) -> ticks run
 	reg("advance", func(a []js.Value) any { return b.s.Advance(a[0].Int()) })
-	// issue(json) -> "" or error text
+	// issue({kind, units, target, x, y, build}) -> "" or error text
 	reg("issue", func(a []js.Value) any {
-		c, err := ParseCommand(a[0].String())
+		o := a[0]
+		str := func(k string) string {
+			if v := o.Get(k); v.Type() == js.TypeString {
+				return v.String()
+			}
+			return ""
+		}
+		num := func(k string) int {
+			if v := o.Get(k); v.Type() == js.TypeNumber {
+				return v.Int()
+			}
+			return 0
+		}
+		args := CommandArgs{Kind: str("kind"), Build: str("build"), Target: uint32(num("target")),
+			X: int32(num("x")), Y: int32(num("y"))}
+		if u := o.Get("units"); u.Type() == js.TypeObject {
+			n := u.Length()
+			if n > 64 {
+				n = 64
+			}
+			for i := 0; i < n; i++ {
+				args.Units = append(args.Units, uint32(u.Index(i).Int()))
+			}
+		}
+		c, err := ToCommand(args)
 		if err != nil {
 			return err.Error()
 		}
 		b.s.Issue(c)
 		return ""
 	})
-	reg("state", func([]js.Value) any { return toJSON(BuildState(b.s)) })
+	reg("state", func([]js.Value) any { return jsonString(BuildState(b.s).AppendJSON(nil)) })
 	reg("map", func([]js.Value) any {
 		if w := b.s.World(); w != nil {
-			return toJSON(BuildMap(w))
+			return jsonString(BuildMap(w).AppendJSON(nil))
 		}
 		return js.Null()
 	})

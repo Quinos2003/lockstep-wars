@@ -4,7 +4,6 @@
 package wasmjs
 
 import (
-	"encoding/json"
 	"errors"
 	"strconv"
 
@@ -13,40 +12,47 @@ import (
 	"github.com/Quinos2003/lockstep-wars/internal/core/service/session"
 )
 
-// CommandJSON is the command shape the TypeScript client sends.
-type CommandJSON struct {
-	Kind   string   `json:"kind"`
-	Units  []uint32 `json:"units"`
-	Target uint32   `json:"target"`
-	X      int32    `json:"x"`
-	Y      int32    `json:"y"`
-	Build  string   `json:"build"`
+// CommandArgs is the command shape the TypeScript client passes in.
+type CommandArgs struct {
+	Kind   string
+	Units  []uint32
+	Target uint32
+	X, Y   int32
+	Build  string
 }
 
-var cmdKinds = map[string]sim.CmdKind{
-	"move": sim.CmdMove, "attack": sim.CmdAttack, "gather": sim.CmdGather,
-	"build": sim.CmdBuild, "train": sim.CmdTrain, "stop": sim.CmdStop,
-}
+var cmdKinds = []struct {
+	name string
+	kind sim.CmdKind
+}{{"move", sim.CmdMove}, {"attack", sim.CmdAttack}, {"gather", sim.CmdGather},
+	{"build", sim.CmdBuild}, {"train", sim.CmdTrain}, {"stop", sim.CmdStop}}
 
-var kindByName = map[string]sim.Kind{
-	"": sim.KindNone, "foundry": sim.KindFoundry, "drone": sim.KindDrone,
-	"warden": sim.KindWarden, "spark": sim.KindSpark,
-}
+var buildKinds = []struct {
+	name string
+	kind sim.Kind
+}{{"", sim.KindNone}, {"foundry", sim.KindFoundry}, {"drone", sim.KindDrone},
+	{"warden", sim.KindWarden}, {"spark", sim.KindSpark}}
 
 // ErrBadCommandJSON is returned for unknown command or unit kinds.
 var ErrBadCommandJSON = errors.New("wasmjs: bad command")
 
-// ParseCommand converts client JSON into a sim command.
-func ParseCommand(raw string) (sim.Command, error) {
-	var c CommandJSON
-	if err := json.Unmarshal([]byte(raw), &c); err != nil {
-		return sim.Command{}, err
+// ToCommand converts client arguments into a sim command.
+func ToCommand(c CommandArgs) (sim.Command, error) {
+	k, ok := sim.CmdNone, false
+	for _, ck := range cmdKinds {
+		if ck.name == c.Kind {
+			k, ok = ck.kind, true
+		}
 	}
-	k, ok := cmdKinds[c.Kind]
 	if !ok {
 		return sim.Command{}, ErrBadCommandJSON
 	}
-	b, ok := kindByName[c.Build]
+	b, ok := sim.KindNone, false
+	for _, bk := range buildKinds {
+		if bk.name == c.Build {
+			b, ok = bk.kind, true
+		}
+	}
 	if !ok {
 		return sim.Command{}, ErrBadCommandJSON
 	}
@@ -119,9 +125,16 @@ type MapView struct {
 	Terrain []int `json:"terrain"`
 }
 
-var phaseNames = map[session.State]string{
-	session.StateConnecting: "connecting", session.StateLobby: "lobby",
-	session.StatePlaying: "playing", session.StateFailed: "failed",
+func phaseName(st session.State) string {
+	switch st {
+	case session.StateLobby:
+		return "lobby"
+	case session.StatePlaying:
+		return "playing"
+	case session.StateFailed:
+		return "failed"
+	}
+	return "connecting"
 }
 
 // viewer is the local player, or -1 for spectators (who see everything).
@@ -136,7 +149,7 @@ func viewer(s *session.Session) int {
 // outside the local player's current vision are left out (fog of war); ore
 // and terrain are shown once explored.
 func BuildState(s *session.Session) StateView {
-	v := StateView{Phase: phaseNames[s.State()], Slot: viewer(s), Token: s.Token(), Winner: -1,
+	v := StateView{Phase: phaseName(s.State()), Slot: viewer(s), Token: s.Token(), Winner: -1,
 		Error: s.Err(), RoomSize: int(s.RoomSize()), Delay: s.Delay()}
 	if r := s.Desync(); r != nil {
 		v.Desync = &DesyncView{Tick: r.Tick, Lines: r.Lines}
@@ -208,4 +221,84 @@ func Fog(s *session.Session) []uint8 {
 		return out
 	}
 	return w.Fog.Vis[me]
+}
+
+// AppendJSON writes the state as JSON with the same field names as the
+// struct tags above.
+func (v StateView) AppendJSON(b []byte) []byte {
+	w := jw{b: b}
+	w.open('{')
+	w.kstr("phase", v.Phase)
+	w.kint("slot", int64(v.Slot))
+	w.kstr("token", v.Token)
+	w.kint("tick", int64(v.Tick))
+	w.kint("pending", int64(v.Pending))
+	w.kstr("hash", v.Hash)
+	w.kopen("players", '[')
+	for _, p := range v.Players {
+		w.open('{')
+		w.kstr("name", p.Name)
+		w.kint("ore", int64(p.Ore))
+		w.kbool("alive", p.Alive)
+		w.close('}')
+	}
+	w.close(']')
+	w.kopen("entities", '[')
+	for _, e := range v.Entities {
+		w.open('{')
+		w.kint("id", int64(e.ID))
+		w.kint("owner", int64(e.Owner))
+		w.kstr("kind", e.Kind)
+		w.kint("x", e.X)
+		w.kint("y", e.Y)
+		w.kint("hp", int64(e.HP))
+		w.kint("maxHp", int64(e.MaxHP))
+		w.kint("size", int64(e.Size))
+		w.kint("ox", int64(e.OX))
+		w.kint("oy", int64(e.OY))
+		w.kstr("order", e.Order)
+		w.kint("progress", int64(e.Progress))
+		w.kint("buildTicks", int64(e.Build))
+		w.kint("queue", int64(e.Queue))
+		w.kint("queuePct", int64(e.QueuePct))
+		w.kint("carry", int64(e.Carry))
+		w.kint("amount", int64(e.Amount))
+		w.close('}')
+	}
+	w.close(']')
+	w.kint("winner", int64(v.Winner))
+	if v.Desync != nil {
+		w.kopen("desync", '{')
+		w.kint("tick", int64(v.Desync.Tick))
+		w.kopen("lines", '[')
+		for _, l := range v.Desync.Lines {
+			w.sep()
+			w.str(l)
+		}
+		w.close(']')
+		w.close('}')
+	}
+	if v.Error != "" {
+		w.kstr("error", v.Error)
+	}
+	w.kint("roomSize", int64(v.RoomSize))
+	w.kint("delay", int64(v.Delay))
+	w.close('}')
+	return w.b
+}
+
+// AppendJSON writes the map as JSON.
+func (m MapView) AppendJSON(b []byte) []byte {
+	w := jw{b: b}
+	w.open('{')
+	w.kint("w", int64(m.W))
+	w.kint("h", int64(m.H))
+	w.kopen("terrain", '[')
+	for _, t := range m.Terrain {
+		w.sep()
+		w.b = strconv.AppendInt(w.b, int64(t), 10)
+	}
+	w.close(']')
+	w.close('}')
+	return w.b
 }
