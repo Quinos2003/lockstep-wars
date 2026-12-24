@@ -8,6 +8,7 @@ import (
 	"strconv"
 
 	"github.com/Quinos2003/lockstep-wars/internal/core/domain/protocol"
+	"github.com/Quinos2003/lockstep-wars/internal/core/domain/replay"
 	"github.com/Quinos2003/lockstep-wars/internal/core/domain/sim"
 	"github.com/Quinos2003/lockstep-wars/internal/core/service/session"
 )
@@ -111,6 +112,12 @@ type StateView struct {
 	RoomSize int          `json:"roomSize"`
 	Delay    int          `json:"delay"`
 	ViewAs   int          `json:"viewAs"`
+	Replay   *ReplayView  `json:"replay,omitempty"`
+}
+
+// ReplayView is replay playback info.
+type ReplayView struct {
+	Length int `json:"length"`
 }
 
 // DesyncView is the relay's report.
@@ -176,11 +183,16 @@ func BuildStateAs(s *session.Session, viewAs int) StateView {
 	if w == nil {
 		return v
 	}
+	v.Pending = s.Pending()
+	fillWorld(&v, w, s.Names(), perspective(s, viewAs))
+	return v
+}
+
+// fillWorld adds the world-derived fields, seen from player me (-1 = all).
+func fillWorld(v *StateView, w *sim.World, names []string, me int) {
 	v.Tick = w.Tick
 	v.Hash = strconv.FormatUint(w.Hash(), 16)
-	v.Pending = s.Pending()
 	v.Winner = w.Winner()
-	names := s.Names()
 	for i, p := range w.Players {
 		name := ""
 		if i < len(names) {
@@ -188,7 +200,6 @@ func BuildStateAs(s *session.Session, viewAs int) StateView {
 		}
 		v.Players = append(v.Players, PlayerView{Name: name, Ore: p.Ore, Alive: p.Alive})
 	}
-	me := perspective(s, viewAs)
 	v.ViewAs = me
 	for _, e := range w.Entities {
 		fog := w.Fog.At(me, sim.TileOf(e.Pos))
@@ -213,8 +224,24 @@ func BuildStateAs(s *session.Session, viewAs int) StateView {
 		}
 		v.Entities = append(v.Entities, ev)
 	}
+}
+
+// BuildReplayState renders a replay. Any perspective may be chosen.
+func BuildReplayState(p *replay.Player, viewAs int) StateView {
+	w := p.World()
+	if viewAs >= len(w.Players) {
+		viewAs = -1
+	}
+	if viewAs < -1 {
+		viewAs = -1
+	}
+	v := StateView{Phase: "replay", Slot: -1, RoomSize: len(w.Players), Replay: &ReplayView{Length: p.Len()}}
+	fillWorld(&v, w, p.Replay().Names, viewAs)
 	return v
 }
+
+// ReplayFog returns the fog grid of a replay from a perspective.
+func ReplayFog(p *replay.Player, viewAs int) []uint8 { return fogOf(p.World(), viewAs) }
 
 // BuildMap returns the terrain.
 func BuildMap(w *sim.World) MapView {
@@ -234,7 +261,10 @@ func FogAs(s *session.Session, viewAs int) []uint8 {
 	if w == nil {
 		return nil
 	}
-	me := perspective(s, viewAs)
+	return fogOf(w, perspective(s, viewAs))
+}
+
+func fogOf(w *sim.World, me int) []uint8 {
 	if me < 0 || me >= len(w.Fog.Vis) {
 		out := make([]uint8, w.Grid.W*w.Grid.H)
 		for i := range out {
@@ -306,6 +336,11 @@ func (v StateView) AppendJSON(b []byte) []byte {
 	w.kint("roomSize", int64(v.RoomSize))
 	w.kint("delay", int64(v.Delay))
 	w.kint("viewAs", int64(v.ViewAs))
+	if v.Replay != nil {
+		w.kopen("replay", '{')
+		w.kint("length", int64(v.Replay.Length))
+		w.close('}')
+	}
 	w.close('}')
 	return w.b
 }
