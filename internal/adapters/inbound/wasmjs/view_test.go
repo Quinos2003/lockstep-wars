@@ -294,3 +294,42 @@ func TestFogAndMap(t *testing.T) {
 		t.Fatalf("map %dx%d with %d tiles", m.W, m.H, len(m.Terrain))
 	}
 }
+
+func TestSpectatorCanViewAsAPlayerButPlayersCannot(t *testing.T) {
+	spec := playing(t, protocol.Spectator)
+	asP1 := BuildStateAs(spec, 1)
+	if asP1.ViewAs != 1 {
+		t.Fatalf("viewAs %d", asP1.ViewAs)
+	}
+	sawOwn := false
+	for _, e := range asP1.Entities {
+		if e.Owner == 0 {
+			t.Fatal("player 0 visible from player 1's start position")
+		}
+		sawOwn = sawOwn || e.Owner == 1
+	}
+	if !sawOwn {
+		t.Fatal("player 1's own units hidden from their perspective")
+	}
+	if &FogAs(spec, 1)[0] != &spec.World().Fog.Vis[1][0] {
+		t.Fatal("spectator viewing as player 1 does not get player 1's fog")
+	}
+	if FogAs(spec, -1)[0] != sim.FogVisible {
+		t.Fatal("spectator default fog not all visible")
+	}
+	if asP1.Players[0].Ore != sim.StartOre {
+		t.Fatal("spectator lost sight of other players' ore")
+	}
+	p0 := playing(t, 0)
+	if v := BuildStateAs(p0, 1); v.ViewAs != 0 || &FogAs(p0, 1)[0] != &p0.World().Fog.Vis[0][0] {
+		t.Fatal("a player switched perspective")
+	}
+	for _, bad := range []int{9, 2, -5} {
+		if BuildStateAs(spec, bad).ViewAs != -1 {
+			t.Fatalf("out-of-range perspective %d not clamped to all", bad)
+		}
+	}
+	if v := BuildStateAs(session.New(session.Options{}), 1); v.ViewAs != -1 {
+		t.Fatalf("viewAs %d before the match started", v.ViewAs)
+	}
+}
