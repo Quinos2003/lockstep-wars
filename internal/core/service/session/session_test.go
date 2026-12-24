@@ -126,3 +126,13 @@ func TestCheckpointRestoresAndSkipsOldBundles(t *testing.T) {
 		t.Fatal("checkpoint from a different seed accepted")
 	}
 }
+
+func TestDelayMessageChangesInputTargets(t *testing.T) {
+	s := started(t, 0)
+	feed(t, s, protocol.Delay{Ticks: 7})
+	s.Issue(sim.Command{Kind: sim.CmdStop, Units: []sim.EntityID{1}})
+	m, _ := protocol.Decode(s.TakeOutbox()[0])
+	if in := m.(protocol.Input); in.Tick != 7 || s.Delay() != 7 {
+		t.Fatalf("input for tick %d with delay %d", in.Tick, s.Delay())
+	}
+}

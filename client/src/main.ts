@@ -108,7 +108,7 @@ async function boot(): Promise<void> {
     $("players").replaceChildren(...rows);
 
     $("net").textContent =
-      `ws: ${status}\ntick ${s.tick} · ${tps.toFixed(1)} ticks/s\n` + `buffered ${s.pending} · hash ${s.hash || "-"}`;
+      `ws: ${status}\ntick ${s.tick} · ${tps.toFixed(1)} ticks/s\n` + `buffered ${s.pending} · input delay ${s.delay} (${s.delay * 100} ms)\nhash ${s.hash || "-"}`;
 
     const sel = (s.entities ?? []).filter((e) => input.selected.has(e.id));
     $("sel").textContent = sel.length

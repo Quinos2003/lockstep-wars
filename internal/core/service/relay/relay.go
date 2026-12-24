@@ -36,13 +36,30 @@ type Config struct {
 	// reported, it becomes the room checkpoint: reconnects and late joins
 	// restore it and replay only the bundles after it. 0 disables.
 	CheckpointEvery uint32
+
+	// Adaptive input delay. Each player's lag is measured in ticks as the
+	// gap between the relay closing a tick and receiving that player's
+	// hash for it (one round trip plus a frame). Every DelayEvery ticks the
+	// room delay becomes the worst smoothed lag plus one tick of margin,
+	// clamped to [MinDelay, MaxDelay]; it rises at once and falls one tick
+	// per update. Clients only use it to pick target ticks, so changing it
+	// never affects determinism.
+	AdaptiveDelay bool
+	MinDelay      uint8
+	MaxDelay      uint8
+	DelayEvery    uint32
 }
+
+// maxLagSample ignores hashes this many ticks late or more: they come from
+// a client fast-forwarding through a catch-up, not from network latency.
+const maxLagSample = 30
 
 // DefaultConfig is used by cmd/relay.
 func DefaultConfig() Config {
 	return Config{InputDelay: 3, TickRate: sim.TickRate, MaxAhead: 50, HashWindow: 200, IdleTicks: 300,
 		MaxInputsPerTick: 16, MaxRooms: 256, MaxSpectators: 16, MaxMatchTicks: 2 * 60 * 60 * sim.TickRate,
-		CheckpointEvery: 30 * sim.TickRate}
+		CheckpointEvery: 30 * sim.TickRate,
+		AdaptiveDelay:   true, MinDelay: 2, MaxDelay: 10, DelayEvery: 2 * sim.TickRate}
 }
 
 // Service is the relay. It is safe for concurrent use.
@@ -74,6 +91,8 @@ type slotState struct {
 	connected bool
 	nextSeq   uint32 // relay-assigned sequence, keeps per-player order stable
 	inputs    uint32 // inputs received since the last Tick
+	lagQ      int32  // smoothed lag in quarter ticks
+	haveLag   bool
 }
 
 type room struct {
@@ -99,6 +118,8 @@ type room struct {
 	checkpoint  *protocol.Checkpoint
 	cpWanted    uint32 // tick of the outstanding checkpoint request
 	cpRequested bool
+
+	delay uint8 // current input delay handed to clients
 }
 
 type hashEntry struct {
@@ -257,7 +278,7 @@ func (s *Service) hello(p ports.Peer, h protocol.Hello) {
 		if size > sim.MaxPlayers {
 			size = sim.MaxPlayers
 		}
-		r = &room{id: h.Room, size: size, pending: map[uint32][]protocol.BundleInput{},
+		r = &room{id: h.Room, size: size, delay: s.cfg.InputDelay, pending: map[uint32][]protocol.BundleInput{},
 			hashes: map[uint32][]hashEntry{}, snapshots: map[uint8][]byte{}}
 		s.rooms[h.Room] = r
 	}
@@ -314,7 +335,7 @@ func (s *Service) hello(p ports.Peer, h protocol.Hello) {
 }
 
 func (s *Service) welcome(p ports.Peer, r *room, slot uint8, token string) {
-	send(p, protocol.Welcome{Slot: slot, Token: token, InputDelay: s.cfg.InputDelay,
+	send(p, protocol.Welcome{Slot: slot, Token: token, InputDelay: r.delay,
 		TickRate: s.cfg.TickRate, Players: uint8(r.size)})
 }
 
@@ -382,6 +403,7 @@ func (s *Service) Tick() {
 		r.broadcast(b)
 		r.nextTick++
 		s.requestCheckpoint(r)
+		s.adaptDelay(r)
 		if old := r.nextTick - 1; old >= s.cfg.HashWindow {
 			delete(r.hashes, old-s.cfg.HashWindow)
 		}
@@ -418,6 +440,7 @@ func (s *Service) hash(p ports.Peer, h protocol.Hash) {
 			return
 		}
 	}
+	r.slots[m.slot].sampleLag(int32(r.nextTick - h.Tick - 1))
 	entries = append(entries, hashEntry{slot: m.slot, hash: h.Hash})
 	r.hashes[h.Tick] = entries
 	if entries[0].hash == h.Hash {
@@ -470,6 +493,54 @@ func (s *Service) snapshot(p ports.Peer, sn protocol.Snapshot) {
 		s.log.Printf("room %s: desync tick %d: %s", r.id, r.desyncTick, l)
 	}
 	r.broadcast(rep)
+}
+
+func (sl *slotState) sampleLag(lag int32) {
+	if lag < 0 || lag >= maxLagSample {
+		return
+	}
+	if !sl.haveLag {
+		sl.lagQ, sl.haveLag = lag*4, true
+		return
+	}
+	sl.lagQ = (sl.lagQ*3 + lag*4) / 4
+}
+
+// adaptDelay recomputes the room's input delay from the players' lag.
+func (s *Service) adaptDelay(r *room) {
+	if !s.cfg.AdaptiveDelay || s.cfg.DelayEvery == 0 || r.nextTick%s.cfg.DelayEvery != 0 {
+		return
+	}
+	worst, have := int32(0), false
+	for _, sl := range r.slots {
+		if sl.connected && sl.haveLag {
+			have = true
+			if sl.lagQ > worst {
+				worst = sl.lagQ
+			}
+		}
+	}
+	if !have {
+		return
+	}
+	want := (worst+3)/4 + 1
+	if want < int32(s.cfg.MinDelay) {
+		want = int32(s.cfg.MinDelay)
+	}
+	if want > int32(s.cfg.MaxDelay) {
+		want = int32(s.cfg.MaxDelay)
+	}
+	cur := int32(r.delay)
+	switch {
+	case want > cur:
+	case want < cur:
+		want = cur - 1
+	default:
+		return
+	}
+	r.delay = uint8(want)
+	s.log.Printf("room %s: input delay now %d ticks", r.id, want)
+	r.broadcast(protocol.Delay{Ticks: r.delay})
 }
 
 func (r *room) connectedCount() int {

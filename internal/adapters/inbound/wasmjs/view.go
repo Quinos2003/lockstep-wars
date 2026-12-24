@@ -103,6 +103,7 @@ type StateView struct {
 	Desync   *DesyncView  `json:"desync,omitempty"`
 	Error    string       `json:"error,omitempty"`
 	RoomSize int          `json:"roomSize"`
+	Delay    int          `json:"delay"`
 }
 
 // DesyncView is the relay's report.
@@ -136,7 +137,7 @@ func viewer(s *session.Session) int {
 // and terrain are shown once explored.
 func BuildState(s *session.Session) StateView {
 	v := StateView{Phase: phaseNames[s.State()], Slot: viewer(s), Token: s.Token(), Winner: -1,
-		Error: s.Err(), RoomSize: int(s.RoomSize())}
+		Error: s.Err(), RoomSize: int(s.RoomSize()), Delay: s.Delay()}
 	if r := s.Desync(); r != nil {
 		v.Desync = &DesyncView{Tick: r.Tick, Lines: r.Lines}
 	}
