@@ -95,3 +95,34 @@ func TestUnexpectedMessage(t *testing.T) {
 		t.Fatal("client accepted a Hello")
 	}
 }
+
+func TestCheckpointRestoresAndSkipsOldBundles(t *testing.T) {
+	src := started(t, 0)
+	for i := uint32(0); i < 40; i++ {
+		feed(t, src, protocol.Bundle{Tick: i})
+	}
+	src.Advance(100)
+	src.TakeOutbox()
+	feed(t, src, protocol.SnapshotRequest{Tick: 39})
+	m, _ := protocol.Decode(src.TakeOutbox()[0])
+	cp := protocol.Checkpoint{Tick: 39, Data: m.(protocol.Snapshot).Data}
+
+	s := started(t, 1)
+	feed(t, s, cp)
+	if s.World().Tick != 40 || s.World().Hash() != src.World().Hash() {
+		t.Fatal("checkpoint not restored")
+	}
+	feed(t, s, protocol.Bundle{Tick: 12}) // older than the checkpoint: ignored
+	feed(t, s, protocol.Bundle{Tick: 40})
+	if s.Advance(10) != 1 {
+		t.Fatal("expected exactly the post-checkpoint bundle to run")
+	}
+
+	other := New(Options{})
+	feed(t, other, protocol.Welcome{Slot: 0, InputDelay: 3})
+	feed(t, other, protocol.Start{Seed: 999, Names: []string{"a", "b"}}) // different match
+	feed(t, other, cp)
+	if other.World().Tick != 0 {
+		t.Fatal("checkpoint from a different seed accepted")
+	}
+}
