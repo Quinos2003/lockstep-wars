@@ -25,6 +25,7 @@ const (
 	TypeDesyncReport
 	TypeCatchup
 	TypeError
+	TypeCheckpoint
 )
 
 // Spectator is the slot value given to observers.
@@ -111,6 +112,14 @@ type DesyncReport struct {
 // Catchup carries every bundle so far for a reconnect or late join.
 type Catchup struct{ Bundles []Bundle }
 
+// Checkpoint is a verified world state sent before a Catchup, so a
+// reconnecting or late-joining client restores it and only replays the
+// bundles after it.
+type Checkpoint struct {
+	Tick uint32 // the tick this state was produced by
+	Data []byte
+}
+
 // Error is a fatal error from the relay.
 type Error struct{ Text string }
 
@@ -125,6 +134,7 @@ func (Snapshot) Type() Type        { return TypeSnapshot }
 func (DesyncReport) Type() Type    { return TypeDesyncReport }
 func (Catchup) Type() Type         { return TypeCatchup }
 func (Error) Type() Type           { return TypeError }
+func (Checkpoint) Type() Type      { return TypeCheckpoint }
 
 func (m Hello) encode(w *codec.W) {
 	w.Str(m.Room)
@@ -197,6 +207,11 @@ func (m Catchup) encode(w *codec.W) {
 }
 
 func (m Error) encode(w *codec.W) { w.Str(m.Text) }
+
+func (m Checkpoint) encode(w *codec.W) {
+	w.U32(m.Tick)
+	w.Bytes(m.Data)
+}
 
 // Encode serialises a message with its type byte.
 func Encode(m Message) []byte {
@@ -271,6 +286,12 @@ func Decode(b []byte) (Message, error) {
 		m = c
 	case TypeError:
 		m = Error{Text: r.Str()}
+	case TypeCheckpoint:
+		c := Checkpoint{Tick: r.U32(), Data: r.Bytes()}
+		if len(c.Data) > MaxSnapshotBytes {
+			return nil, ErrBadMessage
+		}
+		m = c
 	default:
 		return nil, ErrBadMessage
 	}
