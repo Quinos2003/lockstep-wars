@@ -19,6 +19,7 @@ func TestRoundTripAllMessages(t *testing.T) {
 		DesyncReport{Tick: 12, Lines: []string{"x", "y"}},
 		Catchup{Bundles: []Bundle{b, {Tick: 10}}},
 		Error{Text: "nope"},
+		Checkpoint{Tick: 299, Data: []byte{1, 2, 3}},
 	}
 	for _, m := range msgs {
 		got, err := Decode(Encode(m))
