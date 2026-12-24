@@ -169,6 +169,8 @@ func (s *Session) HandleFrame(frame []byte) error {
 		s.contig = 0
 		s.lastHash = 0
 		s.state = StatePlaying
+	case protocol.Delay:
+		s.delay = uint32(m.Ticks)
 	case protocol.Checkpoint:
 		if s.world == nil {
 			return ErrUnexpected
@@ -353,6 +355,9 @@ func (s *Session) Pending() int {
 	}
 	return int(s.contig - s.world.Tick)
 }
+
+// Delay is the current input delay in ticks.
+func (s *Session) Delay() int { return int(s.delay) }
 
 // Desync returns the relay's desync report, if any.
 func (s *Session) Desync() *protocol.DesyncReport { return s.report }

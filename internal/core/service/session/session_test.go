@@ -195,3 +195,15 @@ func TestUnrestorableCheckpointFails(t *testing.T) {
 		t.Fatalf("checkpoint before start: err %v", err)
 	}
 }
+
+func TestDelayMessageChangesInputTargets(t *testing.T) {
+	s := started(t, 0)
+	feed(t, s, protocol.Delay{Ticks: 7})
+	if err := s.Issue(sim.Command{Kind: sim.CmdStop, Units: []sim.EntityID{1}}); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := protocol.Decode(s.TakeOutbox()[0])
+	if in := m.(protocol.Input); in.Tick != 7 || s.Delay() != 7 {
+		t.Fatalf("input for tick %d with delay %d", in.Tick, s.Delay())
+	}
+}
