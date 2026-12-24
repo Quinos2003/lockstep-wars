@@ -13,7 +13,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const dist = join(here, "..", "dist");
 vm.runInThisContext(readFileSync(join(dist, "wasm_exec.js"), "utf8"));
 const wasm = readFileSync(join(dist, "sim.wasm"));
-const URL = process.env.RELAY || "ws://localhost:8080/ws";
+const URL = process.env.RELAY || "ws://127.0.0.1:8080/ws";
 const ROOM = "smoke-" + Date.now();
 
 async function loadLSW() {
