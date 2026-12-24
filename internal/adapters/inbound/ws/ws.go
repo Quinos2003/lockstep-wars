@@ -7,6 +7,7 @@ import (
 	"context"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -27,6 +28,44 @@ type Handler struct {
 	Log            ports.Logger
 	OriginPatterns []string // allowed cross-origin hosts; same-origin always allowed
 	QueueSize      int
+
+	// MaxConns caps concurrent connections (0 = DefaultMaxConns).
+	MaxConns int64
+	// FrameRate and FrameBurst bound incoming frames per connection with a
+	// token bucket (0 = defaults). A client that exceeds it is dropped.
+	FrameRate  float64
+	FrameBurst float64
+
+	conns atomic.Int64
+}
+
+// Defaults for the limits above. A normal client sends about 20 frames a
+// second (one input or less plus one hash per tick).
+const (
+	DefaultMaxConns   = 1024
+	DefaultFrameRate  = 100
+	DefaultFrameBurst = 200
+	// ReadLimit is the largest frame accepted: a snapshot plus headroom.
+	ReadLimit = protocol.MaxSnapshotBytes + 1024
+)
+
+// bucket is a token-bucket rate limiter for one connection.
+type bucket struct {
+	tokens, rate, burst float64
+	last                time.Time
+}
+
+func (b *bucket) allow(now time.Time) bool {
+	b.tokens += now.Sub(b.last).Seconds() * b.rate
+	if b.tokens > b.burst {
+		b.tokens = b.burst
+	}
+	b.last = now
+	if b.tokens < 1 {
+		return false
+	}
+	b.tokens--
+	return true
 }
 
 const writeTimeout = 5 * time.Second
@@ -64,11 +103,32 @@ func (c *conn) Close() {
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	max := h.MaxConns
+	if max <= 0 {
+		max = DefaultMaxConns
+	}
+	if h.conns.Add(1) > max {
+		h.conns.Add(-1)
+		http.Error(w, "server full", http.StatusServiceUnavailable)
+		return
+	}
+	defer h.conns.Add(-1)
+	// Accept rejects cross-origin requests unless the origin matches
+	// OriginPatterns, which stops other sites from driving a player's
+	// browser into the relay.
 	wc, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: h.OriginPatterns})
 	if err != nil {
 		return
 	}
-	wc.SetReadLimit(protocol.MaxSnapshotBytes + 1024)
+	wc.SetReadLimit(ReadLimit)
+	rate, burst := h.FrameRate, h.FrameBurst
+	if rate <= 0 {
+		rate = DefaultFrameRate
+	}
+	if burst <= 0 {
+		burst = DefaultFrameBurst
+	}
+	limit := &bucket{tokens: burst, rate: rate, burst: burst, last: time.Now()}
 	q := h.QueueSize
 	if q <= 0 {
 		q = 4096
@@ -84,6 +144,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	for {
 		typ, data, err := wc.Read(ctx)
 		if err != nil {
+			return
+		}
+		if !limit.allow(time.Now()) {
+			_ = wc.Close(websocket.StatusPolicyViolation, "rate limit")
 			return
 		}
 		if typ != websocket.MessageBinary {
