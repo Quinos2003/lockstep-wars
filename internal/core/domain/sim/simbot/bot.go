@@ -79,6 +79,17 @@ func Inputs(w *sim.World) []sim.Input {
 			}
 			emit(sim.Command{Kind: sim.CmdTrain, Units: []sim.EntityID{foundry.ID}, Build: k})
 		}
+		// gather fresh fighters at a rally point as a group (flow-field move)
+		if len(fighters) >= 2 && len(fighters) < 4 && (w.Tick/10)%7 == 0 {
+			rally := sim.Tile{X: hub.Origin.X + 6, Y: hub.Origin.Y + 6}
+			if hub.Origin.X > sim.MapSize/2 {
+				rally.X = hub.Origin.X - 5
+			}
+			if hub.Origin.Y > sim.MapSize/2 {
+				rally.Y = hub.Origin.Y - 5
+			}
+			emit(sim.Command{Kind: sim.CmdMove, Units: fighters, X: rally.X, Y: rally.Y})
+		}
 		if len(fighters) >= 4 && (w.Tick/10)%5 == 0 {
 			if target := enemyHub(w, pid); target != nil {
 				emit(sim.Command{Kind: sim.CmdAttack, Units: fighters, Target: target.ID})

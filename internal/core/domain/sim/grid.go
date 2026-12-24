@@ -19,6 +19,7 @@ type Grid struct {
 	W, H    int32
 	Terrain []uint8 // static, generated from the seed
 	Blocked []uint8 // count of buildings/ore covering each tile
+	Version uint32  // bumped whenever Blocked changes; invalidates flow fields
 }
 
 func newGrid(w, h int32) *Grid {
@@ -57,6 +58,7 @@ func (g *Grid) FootprintFree(origin Tile, size int32) bool {
 }
 
 func (g *Grid) mark(origin Tile, size int32, delta int) {
+	g.Version++
 	for dy := int32(0); dy < size; dy++ {
 		for dx := int32(0); dx < size; dx++ {
 			t := Tile{origin.X + dx, origin.Y + dy}

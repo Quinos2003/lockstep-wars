@@ -46,6 +46,12 @@ func (w *World) walk(u *Entity, goal Tile, done func(Tile) bool, repath bool) bo
 
 func (w *World) updateMove(u *Entity) {
 	goal := u.Goal
+	if u.Flow {
+		if w.flowStep(u) {
+			w.idle(u)
+		}
+		return
+	}
 	if w.walk(u, goal, func(t Tile) bool { return t == goal }, false) {
 		w.idle(u)
 	}
@@ -258,4 +264,23 @@ func (w *World) updateBuilding(b *Entity) {
 	}
 	b.Queue = append([]Kind(nil), b.Queue[1:]...)
 	b.QueueProgress = 0
+}
+
+// flowStep moves a group member one tick along the shared flow field. It
+// returns true on arrival. A unit that cannot reach the goal through the
+// field drops back to its own A* path.
+func (w *World) flowStep(u *Entity) bool {
+	t := TileOf(u.Pos)
+	if max32(abs32(t.X-u.Goal.X), abs32(t.Y-u.Goal.Y)) <= u.Spread {
+		return true
+	}
+	f := w.flowTo(u.Goal)
+	next, ok := f.Next(w.Grid, t)
+	if !ok {
+		u.Flow = false
+		u.Pathed = false
+		return false
+	}
+	u.Pos, _ = fixed.MoveToward(u.Pos, TileCenter(next), StatsOf(u.Kind).Speed)
+	return false
 }

@@ -62,13 +62,16 @@ func TestBotGameExercisesAllSystems(t *testing.T) {
 	const seed, players, ticks = 1002, 2, 3000
 	log := simbot.Record(seed, players, ticks)
 	w := sim.New(seed, players)
-	var deaths, foundries, fighters int
+	var deaths, foundries, fighters, flowTicks int
 	prevIDs := map[sim.EntityID]bool{}
 	for _, in := range log {
 		w.Step(append([]sim.Input(nil), in...))
 		ids := map[sim.EntityID]bool{}
 		for _, e := range w.Entities {
 			ids[e.ID] = true
+			if e.Flow {
+				flowTicks++
+			}
 			if !prevIDs[e.ID] {
 				switch e.Kind {
 				case sim.KindFoundry:
@@ -85,8 +88,8 @@ func TestBotGameExercisesAllSystems(t *testing.T) {
 		}
 		prevIDs = ids
 	}
-	t.Logf("foundries=%d fighters=%d deaths=%d ore=%v winner=%d", foundries, fighters, deaths, w.Players, w.Winner())
-	if foundries < 1 || fighters < 4 || deaths < 5 {
-		t.Fatalf("bot game too quiet: foundries=%d fighters=%d deaths=%d", foundries, fighters, deaths)
+	t.Logf("flowTicks=%d foundries=%d fighters=%d deaths=%d ore=%v winner=%d", flowTicks, foundries, fighters, deaths, w.Players, w.Winner())
+	if foundries < 1 || fighters < 4 || deaths < 5 || flowTicks == 0 {
+		t.Fatalf("bot game too quiet: flowTicks=%d foundries=%d fighters=%d deaths=%d", flowTicks, foundries, fighters, deaths)
 	}
 }
