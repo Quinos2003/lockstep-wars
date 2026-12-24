@@ -39,6 +39,7 @@ export interface StateView {
   desync?: { tick: number; lines: string[] };
   error?: string;
   roomSize: number;
+  delay: number; // input delay in ticks, adapted by the relay
 }
 
 export interface MapView {
