@@ -15,6 +15,8 @@ type World struct {
 	Entities []*Entity // always sorted by ID
 	Grid     *Grid
 	Fog      *Fog
+
+	flows []*FlowField // cache, not state: derived from goal and grid
 }
 
 // New creates the starting world for a seed and player count.
@@ -154,6 +156,7 @@ func (w *World) Step(inputs []Input) {
 			w.updateBuilding(e)
 		}
 	}
+	w.separate()
 	w.removeDead()
 	w.updatePlayers()
 	w.Fog.update(w)
@@ -225,9 +228,17 @@ func (w *World) apply(p PlayerID, c Command) {
 		if !w.Grid.In(goal) {
 			return
 		}
+		var movers []*Entity
 		for _, id := range c.Units {
 			if u := w.owned(p, id); u != nil && u.IsUnit() {
-				w.order(u, OrderMove, 0, goal)
+				movers = append(movers, u)
+			}
+		}
+		for _, u := range movers {
+			w.order(u, OrderMove, 0, goal)
+			if len(movers) >= GroupMoveMin {
+				u.Flow = true
+				u.Spread = groupSpread(len(movers))
 			}
 		}
 	case CmdAttack:
@@ -303,6 +314,8 @@ func (w *World) order(u *Entity, o OrderKind, target EntityID, goal Tile) {
 	u.Goal = goal
 	u.Path = nil
 	u.Pathed = false
+	u.Flow = false
+	u.Spread = 0
 	u.Repath = 0
 	u.Work = 0
 	u.Auto = false
