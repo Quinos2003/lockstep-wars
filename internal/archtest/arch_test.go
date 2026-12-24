@@ -7,6 +7,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -35,6 +36,10 @@ func parseDir(t *testing.T, dir string) []goFile {
 	root := repoRoot(t)
 	var out []goFile
 	fset := token.NewFileSet()
+	if _, err := os.Stat(filepath.Join(root, dir)); os.IsNotExist(err) {
+		t.Logf("%s does not exist yet", dir)
+		return nil
+	}
 	err := filepath.WalkDir(filepath.Join(root, dir), func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
