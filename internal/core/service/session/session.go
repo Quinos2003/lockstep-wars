@@ -112,6 +112,8 @@ func (s *Session) HandleFrame(frame []byte) error {
 		s.snapshots = [snapshotRing]snapshot{}
 		s.haveBundle = false
 		s.state = StatePlaying
+	case protocol.Delay:
+		s.delay = uint32(m.Ticks)
 	case protocol.Checkpoint:
 		s.restore(m)
 	case protocol.Bundle:
@@ -237,6 +239,9 @@ func (s *Session) Pending() int {
 	}
 	return int(s.latestTick - s.world.Tick + 1)
 }
+
+// Delay is the current input delay in ticks.
+func (s *Session) Delay() int { return int(s.delay) }
 
 // Desync returns the relay's desync report, if any.
 func (s *Session) Desync() *protocol.DesyncReport { return s.report }
