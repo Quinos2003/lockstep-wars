@@ -89,24 +89,33 @@ async function boot(): Promise<void> {
     if (input.buildMode) banner += " · placing Foundry (150 ore)";
     $("banner").textContent = banner;
 
-    $("players").innerHTML = (s.players ?? [])
-      .map(
-        (p, i) =>
-          `<div><span class="sw" style="background:${COLORS[i]}"></span>${esc(p.name)}${i === s.slot ? " (you)" : ""}` +
-          `${p.alive ? "" : " ✝"}${i === s.slot || s.slot < 0 ? ` · ore ${p.ore}` : ""}</div>`,
-      )
-      .join("");
+    // Server-provided strings (player names, desync lines) only ever go
+    // into textContent, never innerHTML.
+    const rows = (s.players ?? []).map((p, i) => {
+      const row = document.createElement("div");
+      const sw = document.createElement("span");
+      sw.className = "sw";
+      sw.style.background = COLORS[i % COLORS.length];
+      row.append(sw);
+      row.append(
+        p.name +
+          (i === s.slot ? " (you)" : "") +
+          (p.alive ? "" : " ✝") +
+          (i === s.slot || s.slot < 0 ? ` · ore ${p.ore}` : ""),
+      );
+      return row;
+    });
+    $("players").replaceChildren(...rows);
 
-    $("net").innerHTML =
-      `ws: ${status}<br>tick ${s.tick} · ${tps.toFixed(1)} ticks/s<br>` +
-      `buffered ${s.pending} · hash ${s.hash || "-"}`;
+    $("net").textContent =
+      `ws: ${status}\ntick ${s.tick} · ${tps.toFixed(1)} ticks/s\n` + `buffered ${s.pending} · hash ${s.hash || "-"}`;
 
     const sel = (s.entities ?? []).filter((e) => input.selected.has(e.id));
-    $("sel").innerHTML = sel.length
+    $("sel").textContent = sel.length
       ? sel
           .slice(0, 8)
           .map((e) => `${e.kind} #${e.id} hp ${e.hp}/${e.maxHp} · ${e.order}${e.queue ? ` · queue ${e.queue}` : ""}`)
-          .join("<br>") + (sel.length > 8 ? `<br>+${sel.length - 8} more` : "")
+          .join("\n") + (sel.length > 8 ? `\n+${sel.length - 8} more` : "")
       : "none";
 
     const d = $("desync");
@@ -115,10 +124,6 @@ async function boot(): Promise<void> {
       d.textContent = `DESYNC at tick ${s.desync.tick}\n` + s.desync.lines.join("\n");
     }
   }
-}
-
-function esc(s: string): string {
-  return s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 }
 
 boot().catch((e) => {
