@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Quinos2003/lockstep-wars/internal/adapters/inbound/replayhttp"
 	"github.com/Quinos2003/lockstep-wars/internal/adapters/inbound/rooms"
 	"github.com/Quinos2003/lockstep-wars/internal/adapters/inbound/static"
 	"github.com/Quinos2003/lockstep-wars/internal/adapters/inbound/ws"
@@ -41,6 +42,7 @@ func main() {
 	// Room names are the only thing keeping a game private (anyone can
 	// spectate a started room by name), so listing them is opt-in.
 	roomsAPI := flag.Bool("rooms-api", os.Getenv("ROOMS_API") == "1", "serve /api/rooms, which lists every room name")
+	replaysAPI := flag.Bool("replays-api", os.Getenv("REPLAYS_API") == "1", "serve /api/replays and /replays/{name}, which publish every saved match with player names")
 	flag.Parse()
 
 	logger := log.New(os.Stderr, "relay ", log.LstdFlags|log.Lmicroseconds)
@@ -65,6 +67,9 @@ func main() {
 		// Rooms() takes the service lock; the handler builds it at most once
 		// per second and serves every lobby tab from that copy.
 		mux.Handle("/api/rooms", &rooms.Handler{List: func() any { return svc.Rooms() }, TTL: time.Second})
+	}
+	if *replaysAPI {
+		(&replayhttp.Handler{Dir: *replays}).Register(mux)
 	}
 	mux.Handle("/", static.New(*staticDir))
 
