@@ -34,7 +34,7 @@ const Spectator uint8 = 255
 const (
 	MaxCommandBytes  = 1024
 	MaxNameLen       = 32
-	MaxSnapshotBytes = 4 << 20
+	MaxSnapshotBytes = 1 << 20
 )
 
 // Message is any protocol message.
