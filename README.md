@@ -160,6 +160,23 @@ Rough monthly cost, at about ₹85 per USD:
 
 Upgrading to 512 MB adds about ₹100. Scaling to zero when idle (`auto_stop_machines`) cuts the machine line substantially for a hobby deployment.
 
+### Deploying (manual; nothing deploys automatically)
+
+The repo has a multi-stage `Dockerfile` (Go relay + WASM, Node client build, distroless runtime, about 19 MB) and a `fly.toml` for `bom`:
+
+```
+docker build -t lockstep-wars .          # local image; run with -p 127.0.0.1:8080:8080
+fly launch --no-deploy --copy-config     # once, pick an app name
+fly volumes create replays --region bom --size 1
+fly deploy
+fly scale count 1                        # rooms live in memory: one machine
+```
+
+- The relay listens on `127.0.0.1:8080` by default; the image sets `ADDR=0.0.0.0:8080` because inside a container the port must be reachable from the Fly proxy.
+- Replays go to the `replays` volume at `/data/replays` and survive restarts and scale-to-zero.
+- `ALLOWED_ORIGINS` (comma-separated hosts) is only needed if the client is served from another domain; same-origin WebSockets are always accepted.
+- `auto_stop_machines` stops the machine when no connections remain; an open game keeps it running.
+
 ## 9. Running locally
 
 Requires Go 1.26+ and Node 20+.
