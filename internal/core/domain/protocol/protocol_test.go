@@ -20,6 +20,7 @@ func TestRoundTripAllMessages(t *testing.T) {
 		Catchup{Bundles: []Bundle{b, {Tick: 10}}},
 		Error{Text: "nope"},
 		Checkpoint{Tick: 299, Data: []byte{1, 2, 3}},
+		Delay{Ticks: 5},
 	}
 	for _, m := range msgs {
 		got, err := Decode(Encode(m))
