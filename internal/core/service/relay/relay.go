@@ -6,6 +6,7 @@
 package relay
 
 import (
+	"crypto/subtle"
 	"strconv"
 	"sync"
 
@@ -22,11 +23,19 @@ type Config struct {
 	MaxAhead   uint32 // inputs further ahead than this are dropped
 	HashWindow uint32 // ticks of hash history kept per room
 	IdleTicks  uint32 // a started room with nobody connected closes after this
+
+	// Abuse limits. The relay trusts nothing a client sends beyond its
+	// own commands, and bounds what one client can make it store.
+	MaxInputsPerTick uint32 // per player, inputs accepted between two Tick calls
+	MaxRooms         int
+	MaxSpectators    int    // per room
+	MaxMatchTicks    uint32 // bounds the input log; the match ends at this length
 }
 
 // DefaultConfig is used by cmd/relay.
 func DefaultConfig() Config {
-	return Config{InputDelay: 3, TickRate: sim.TickRate, MaxAhead: 50, HashWindow: 200, IdleTicks: 300}
+	return Config{InputDelay: 3, TickRate: sim.TickRate, MaxAhead: 50, HashWindow: 200, IdleTicks: 300,
+		MaxInputsPerTick: 16, MaxRooms: 256, MaxSpectators: 16, MaxMatchTicks: 2 * 60 * 60 * sim.TickRate}
 }
 
 // Service is the relay. It is safe for concurrent use.
@@ -57,6 +66,7 @@ type slotState struct {
 	peer      ports.Peer
 	connected bool
 	nextSeq   uint32 // relay-assigned sequence, keeps per-player order stable
+	inputs    uint32 // inputs received since the last Tick
 }
 
 type room struct {
@@ -158,22 +168,75 @@ func (s *Service) HandleFrame(p ports.Peer, frame []byte) {
 	}
 }
 
-func (s *Service) newToken() string { return strconv.FormatUint(s.entropy.Uint64(), 36) }
+// Fixed client-facing error texts; internal details only go to the log.
+const (
+	errBadRoom     = "bad room name"
+	errServerFull  = "server full"
+	errRoomFull    = "room full"
+	errMatchLength = "match length limit reached"
+)
+
+// tokenBytes is the resume token size: 256 bits from the entropy port,
+// which must be backed by a cryptographic source in production.
+const tokenBytes = 32
+
+func (s *Service) newToken() string {
+	var b [tokenBytes]byte
+	for i := 0; i < tokenBytes; i += 8 {
+		v := s.entropy.Uint64()
+		for j := 0; j < 8; j++ {
+			b[i+j] = byte(v >> (8 * j))
+		}
+	}
+	const digits = "0123456789abcdef"
+	out := make([]byte, 2*tokenBytes)
+	for i, v := range b {
+		out[2*i], out[2*i+1] = digits[v>>4], digits[v&15]
+	}
+	return string(out)
+}
+
+// tokenSlot finds the slot owning a resume token. Every slot is compared
+// in constant time so timing does not reveal how much of a guess matched.
+func tokenSlot(r *room, token string) int {
+	found := -1
+	for i, sl := range r.slots {
+		if subtle.ConstantTimeCompare([]byte(sl.token), []byte(token)) == 1 && found < 0 {
+			found = i
+		}
+	}
+	return found
+}
+
+// cleanName keeps printable characters only, so names are safe to show.
+func cleanName(n string) string {
+	out := make([]rune, 0, len(n))
+	for _, r := range n {
+		if r >= 0x20 && r != 0x7f && !(r >= 0x80 && r < 0xa0) {
+			out = append(out, r)
+		}
+		if len(out) == protocol.MaxNameLen {
+			break
+		}
+	}
+	return string(out)
+}
 
 func (s *Service) hello(p ports.Peer, h protocol.Hello) {
 	if _, known := s.peers[p]; known {
 		return
 	}
-	if h.Room == "" || len(h.Room) > protocol.MaxNameLen {
-		send(p, protocol.Error{Text: "bad room name"})
+	if h.Room == "" || len(h.Room) > protocol.MaxNameLen || cleanName(h.Room) != h.Room {
+		send(p, protocol.Error{Text: errBadRoom})
 		return
 	}
-	name := h.Name
-	if len(name) > protocol.MaxNameLen {
-		name = name[:protocol.MaxNameLen]
-	}
+	name := cleanName(h.Name)
 	r := s.rooms[h.Room]
 	if r == nil {
+		if len(s.rooms) >= s.cfg.MaxRooms {
+			send(p, protocol.Error{Text: errServerFull})
+			return
+		}
 		size := int(h.Players)
 		if size < 2 {
 			size = 2
@@ -188,26 +251,29 @@ func (s *Service) hello(p ports.Peer, h protocol.Hello) {
 
 	// Reconnect into an existing slot.
 	if h.Token != "" {
-		for i, sl := range r.slots {
-			if sl.token == h.Token {
-				if sl.connected && sl.peer != nil {
-					delete(s.peers, sl.peer)
-					sl.peer.Close()
-				}
-				sl.peer, sl.connected = p, true
-				s.peers[p] = &member{room: r, slot: uint8(i)}
-				s.welcome(p, r, uint8(i), sl.token)
-				if r.started {
-					s.catchUp(p, r)
-				}
-				s.log.Printf("room %s: slot %d reconnected at tick %d", r.id, i, r.nextTick)
-				return
+		if i := tokenSlot(r, h.Token); i >= 0 {
+			sl := r.slots[i]
+			if sl.connected && sl.peer != nil {
+				delete(s.peers, sl.peer)
+				sl.peer.Close()
 			}
+			sl.peer, sl.connected = p, true
+			s.peers[p] = &member{room: r, slot: uint8(i)}
+			s.welcome(p, r, uint8(i), sl.token)
+			if r.started {
+				s.catchUp(p, r)
+			}
+			s.log.Printf("room %s: slot %d reconnected at tick %d", r.id, i, r.nextTick)
+			return
 		}
 	}
 
 	// Spectate when asked, or when there is no free seat.
 	if h.Spectate || r.started || len(r.slots) >= r.size {
+		if len(r.spectators) >= s.cfg.MaxSpectators {
+			send(p, protocol.Error{Text: errRoomFull})
+			return
+		}
 		r.spectators = append(r.spectators, p)
 		s.peers[p] = &member{room: r, slot: protocol.Spectator}
 		s.welcome(p, r, protocol.Spectator, "")
@@ -263,6 +329,10 @@ func (s *Service) input(p ports.Peer, in protocol.Input) {
 		return
 	}
 	sl := r.slots[m.slot]
+	if sl.inputs >= s.cfg.MaxInputsPerTick {
+		return // flood: drop; the player loses those commands, nobody desyncs
+	}
+	sl.inputs++
 	r.pending[tick] = append(r.pending[tick], protocol.BundleInput{Player: m.slot, Seq: sl.nextSeq, Data: in.Data})
 	sl.nextSeq++
 }
@@ -277,6 +347,15 @@ func (s *Service) Tick() {
 			if !r.anyConnected() {
 				delete(s.rooms, id)
 			}
+			continue
+		}
+		for _, sl := range r.slots {
+			sl.inputs = 0
+		}
+		if r.nextTick >= s.cfg.MaxMatchTicks {
+			r.broadcast(protocol.Error{Text: errMatchLength})
+			s.closeRoom(r)
+			delete(s.rooms, id)
 			continue
 		}
 		b := protocol.Bundle{Tick: r.nextTick, Inputs: r.pending[r.nextTick]}

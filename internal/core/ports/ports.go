@@ -19,7 +19,8 @@ type Logger interface {
 	Printf(format string, args ...any)
 }
 
-// Entropy supplies match seeds and resume tokens.
+// Entropy supplies match seeds and resume tokens. Production adapters must
+// use a cryptographic source: tokens are the only proof of slot ownership.
 type Entropy interface {
 	Uint64() uint64
 }
