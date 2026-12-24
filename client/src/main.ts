@@ -1,9 +1,11 @@
+import { Camera } from "./camera";
 import { Input } from "./input";
+import { attachCameraControls, Minimap } from "./minimap";
 import { runLobby } from "./lobby";
 import { runReplay } from "./replay";
 import { loadWasm } from "./wasm";
 import { Net } from "./net";
-import { COLORS, Renderer } from "./render";
+import { COLORS, Renderer, TILE } from "./render";
 import { CommandJSON, MapView, StateView } from "./types";
 
 const params = new URLSearchParams(location.search);
@@ -23,7 +25,10 @@ async function boot(): Promise<void> {
   const canvas = $("view") as HTMLCanvasElement;
   const renderer = new Renderer(canvas.getContext("2d")!);
   const net = new Net(join);
-  const input = new Input(canvas, (c: CommandJSON) => {
+  const camera = new Camera(canvas.width, canvas.height, canvas.width, canvas.height);
+  attachCameraControls(canvas, camera);
+  let minimap: Minimap | null = null;
+  const input = new Input(canvas, camera, (c: CommandJSON) => {
     const err = window.lsw.issue(c);
     if (err) console.warn("command rejected:", err);
     net.flush();
@@ -100,13 +105,18 @@ async function boot(): Promise<void> {
       if (m) {
         map = JSON.parse(m) as MapView;
         renderer.setMap(map);
+        camera.worldW = map.w * TILE;
+        camera.worldH = map.h * TILE;
+        camera.clamp();
+        minimap = new Minimap($("minimap") as HTMLCanvasElement, map, camera);
       }
     }
     input.update(s);
     updateSpectator(s);
     const fog = s.phase === "playing" ? window.lsw.fog() : null;
     const ghost = input.buildMode ? { tx: input.mouseTile[0], ty: input.mouseTile[1], size: 2 } : null;
-    if (map) renderer.draw(s, fog, map.w, input.selected, ghost, input.box());
+    if (map) renderer.draw(s, fog, map.w, input.selected, ghost, input.box(), camera);
+    minimap?.draw(s, fog);
     const now = performance.now();
     if (now - lastHud > 200) {
       lastHud = now;

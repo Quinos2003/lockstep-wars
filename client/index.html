@@ -6,6 +6,7 @@
 <style>
   body { margin: 0; background: #111418; color: #d8dee6; font: 13px/1.4 ui-monospace, Menlo, monospace; display: flex; gap: 12px; padding: 12px; }
   canvas { background: #1b2026; cursor: crosshair; display: block; }
+  #minimap { cursor: pointer; margin-bottom: 4px; }
   #side { width: 300px; display: flex; flex-direction: column; gap: 8px; }
   .panel { background: #1b2026; padding: 8px 10px; border-radius: 4px; }
   #net, #sel, #players { white-space: pre-line; }
@@ -33,6 +34,8 @@
 <canvas id="view" width="672" height="672"></canvas>
 <div id="side">
   <div class="panel"><div id="banner">loading…</div></div>
+  <div class="panel"><h3>Map</h3><canvas id="minimap" width="144" height="144"></canvas>
+    <div>wheel zoom · arrows pan · click map to jump</div></div>
   <div class="panel"><h3>Players</h3><div id="players"></div></div>
   <div class="panel" id="spectator" style="display:none"><h3>Spectator</h3>
     view as <select id="viewas"></select><br>keys <kbd>0</kbd> everyone, <kbd>1</kbd>-<kbd>6</kbd> a player

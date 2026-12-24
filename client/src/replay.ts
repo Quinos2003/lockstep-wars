@@ -1,7 +1,9 @@
 // In-browser replay viewer: the replay's input log runs through the same
 // Go sim in WASM. Play, pause, speed, seek (keyframed in Go, so seeking
 // backwards is cheap) and any player's perspective.
-import { COLORS, Renderer } from "./render";
+import { Camera } from "./camera";
+import { attachCameraControls, Minimap } from "./minimap";
+import { COLORS, Renderer, TILE } from "./render";
 import { MapView, StateView } from "./types";
 import { loadWasm } from "./wasm";
 
@@ -18,6 +20,9 @@ export async function runReplay(data: Uint8Array, label: string): Promise<void> 
   const renderer = new Renderer(canvas.getContext("2d")!);
   const map = JSON.parse(window.lsw.map()!) as MapView;
   renderer.setMap(map);
+  const camera = new Camera(canvas.width, canvas.height, map.w * TILE, map.h * TILE);
+  attachCameraControls(canvas, camera);
+  const minimap = new Minimap($("minimap") as HTMLCanvasElement, map, camera);
 
   const play = $("rp-play") as HTMLButtonElement;
   const speed = $("rp-speed") as HTMLSelectElement;
@@ -83,7 +88,9 @@ export async function runReplay(data: Uint8Array, label: string): Promise<void> 
       }
     }
     const s: StateView = JSON.parse(window.lsw.state());
-    renderer.draw(s, window.lsw.fog(), map.w, new Set(), null, null);
+    const fog = window.lsw.fog();
+    renderer.draw(s, fog, map.w, new Set(), null, null, camera);
+    minimap.draw(s, fog);
     if (!dragging) seek.value = String(s.tick);
     if (document.activeElement !== viewSel && viewSel.value !== String(s.viewAs)) viewSel.value = String(s.viewAs);
     pos.textContent = `tick ${s.tick} / ${length} · ${fmt(s.tick)} / ${fmt(length)}`;
