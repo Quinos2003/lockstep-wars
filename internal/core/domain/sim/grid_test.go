@@ -102,3 +102,45 @@ func TestTerrainIsSeededAndKeepsSpawnsClear(t *testing.T) {
 		}
 	}
 }
+
+func TestFindPathRejectsBadInput(t *testing.T) {
+	g := newGrid(4, 4)
+	goal := Tile{3, 3}
+	done := func(t Tile) bool { return t == goal }
+	for _, s := range []Tile{{-1, 0}, {4, 0}, {0, 4}, {45, 45}} {
+		if p := g.FindPath(s, goal, done); p != nil {
+			t.Fatalf("start %v off the map gave %v", s, p)
+		}
+	}
+	if p := g.FindPath(Tile{0, 0}, goal, nil); p != nil {
+		t.Fatalf("nil done gave %v", p)
+	}
+}
+
+func TestMarkPanicsOutsideCountRange(t *testing.T) {
+	expectPanic := func(name string, f func()) {
+		t.Helper()
+		defer func() {
+			if recover() == nil {
+				t.Fatalf("%s did not panic", name)
+			}
+		}()
+		f()
+	}
+	g := newGrid(4, 4)
+	expectPanic("unmark never marked", func() { g.mark(Tile{1, 1}, 1, -1) })
+	if g.Blocked[g.Idx(Tile{1, 1})] != 0 {
+		t.Fatal("failed unmark changed the count")
+	}
+	for i := 0; i < 255; i++ {
+		g.mark(Tile{2, 2}, 1, 1)
+	}
+	expectPanic("256th mark", func() { g.mark(Tile{2, 2}, 1, 1) })
+	if g.Blocked[g.Idx(Tile{2, 2})] != 255 {
+		t.Fatal("failed mark changed the count")
+	}
+	g.mark(Tile{2, 2}, 1, -255)
+	if !g.Walkable(Tile{2, 2}) {
+		t.Fatal("fully unmarked tile still blocked")
+	}
+}
