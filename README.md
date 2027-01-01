@@ -160,6 +160,30 @@ Rough monthly cost, at about ₹85 per USD:
 
 Upgrading to 512 MB adds about ₹100. Scaling to zero when idle (`auto_stop_machines`) cuts the machine line substantially for a hobby deployment.
 
+### Deploying (manual; nothing deploys automatically)
+
+The repo has a multi-stage `Dockerfile` (Go relay + WASM, Node client build, distroless runtime, about 19 MB as measured on the branch that first built it) and a `fly.toml` for `bom`:
+
+```
+docker build -t lockstep-wars .          # local image; run with -p 127.0.0.1:8080:8080
+fly launch --no-deploy --copy-config     # once, pick an app name
+fly volumes create replays --region bom --size 1
+fly deploy
+fly scale count 1                        # rooms live in memory: one machine
+```
+
+- The relay listens on `127.0.0.1:8080` by default; the image sets `ADDR=0.0.0.0:8080` because inside a container the port must be reachable from the Fly proxy.
+- Replays go to the `replays` volume at `/data/replays` and survive restarts and scale-to-zero.
+- `ALLOWED_ORIGINS` (comma-separated hosts) is only needed if the client is served from another domain; same-origin WebSockets are always accepted.
+- `auto_stop_machines` stops the machine when no connections remain; an open game keeps it running.
+- `CLIENT_IP_HEADER=Fly-Client-IP` makes the per-IP connection limits use the player's address instead of Fly's proxy; without it every player shares one limit.
+- `kill_timeout` is 20 s so a shutdown can save every open room's replay and tell clients before the machine stops.
+- `REPLAY_MAX_BYTES` (700 MiB) keeps the replay budget under the 1 GB volume; oldest replays are pruned after each save.
+- Fly's connection limits (300 soft / 400 hard) sit just above what 24 rooms can use; the relay's per-IP limits apply underneath.
+- `MAX_ROOMS=24` on a 512 MB shared-cpu-1x machine: each room's input log is capped at 16 MiB, and each started room's replay sealer costs about 0.6% of a core.
+- The lobby's room list and the replay list are off (`ROOMS_API`, `REPLAYS_API`), since they publish room and player names; players join by room name. Set them to `1` in `fly.toml` for a public relay.
+- The image runs as root: Fly mounts the volume root-owned and distroless has no shell to fix ownership at start. The relay needs no other privileges.
+
 ## 9. Running locally
 
 Requires Go 1.26+ and Node 20+.
