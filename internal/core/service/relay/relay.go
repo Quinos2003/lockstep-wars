@@ -116,6 +116,7 @@ type room struct {
 	droppedInputs    uint32 // inputs over a cap, or commands the sim would drop
 	snapshotRequests uint32 // hash mismatches that asked clients for snapshots
 	logBytes         int    // encoded size of the input log so far
+	playedTicks      int    // ticks closed while a player was connected
 
 	seal *sealer
 }
@@ -310,7 +311,14 @@ const (
 	errServerFull  = "server full"
 	errRoomFull    = "room full"
 	errMatchLength = "match length limit reached"
+	errRestarting  = "server restarting"
 )
+
+// minReplayTicks is the fewest ticks played with someone connected that
+// make a match worth a replay file. Shorter ones are abandoned lobbies and
+// test joins; saving them would let anyone fill the disk by creating and
+// leaving rooms. Idle ticks before an empty room closes do not count.
+const minReplayTicks = 100
 
 // tokenBytes is the resume token size: 256 bits from the entropy port,
 // which must be backed by a cryptographic source in production.
@@ -601,6 +609,7 @@ func (s *Service) Tick() {
 		}
 		if r.anyConnected() {
 			r.idle = 0
+			r.playedTicks++
 		} else if r.idle++; r.idle >= s.cfg.IdleTicks {
 			s.closeRoom(r)
 			delete(s.rooms, id)
@@ -814,7 +823,7 @@ func (s *Service) closeRoom(r *room) {
 		return
 	}
 	r.closed = true
-	if !r.started || len(r.log) == 0 {
+	if !r.started || r.playedTicks < minReplayTicks {
 		return
 	}
 	// Sealing a long match steps the sim over every tick not yet sealed, so
@@ -845,6 +854,7 @@ func (s *Service) WaitForSaves() { s.saves.Wait() }
 func (s *Service) Shutdown() {
 	s.mu.Lock()
 	for _, r := range s.rooms {
+		r.broadcast(protocol.Error{Text: errRestarting})
 		s.closeRoom(r)
 	}
 	s.mu.Unlock()

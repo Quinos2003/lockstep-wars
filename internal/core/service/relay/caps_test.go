@@ -359,3 +359,31 @@ func TestReconnectWithAsyncDisconnectingPeer(t *testing.T) {
 		t.Fatalf("connected %d after reconnect, want 2 (old peer's Disconnect must not free the seat)", c)
 	}
 }
+
+// Abandoned short matches leave no replay file, so creating and leaving
+// rooms cannot fill the disk.
+func TestShortMatchIsNotSaved(t *testing.T) {
+	h := newHarness(t)
+	a := h.join("short", "a", 2, "", false, session.Options{})
+	b := h.join("short", "b", 2, "", false, session.Options{})
+	h.steps(20)
+	h.disconnect(a)
+	h.disconnect(b)
+	h.steps(int(relay.DefaultConfig().IdleTicks) + 1)
+	h.relay.WaitForSaves()
+	if len(h.store.files) != 0 {
+		t.Fatalf("a %d-tick match was saved", 20)
+	}
+}
+
+func TestShutdownTellsClients(t *testing.T) {
+	h := newHarness(t)
+	a := h.join("bye2", "a", 2, "", false, session.Options{})
+	h.join("bye2", "b", 2, "", false, session.Options{})
+	h.steps(5)
+	h.relay.Shutdown()
+	h.pump()
+	if a.s.State() != session.StateFailed || a.s.Err() != "server restarting" {
+		t.Fatalf("state %v err %q", a.s.State(), a.s.Err())
+	}
+}
