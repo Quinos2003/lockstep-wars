@@ -42,11 +42,72 @@ func TestDecodeSnapshotRejectsTrailingBytes(t *testing.T) {
 	}
 }
 
-func TestMinEntityBytesIsALowerBound(t *testing.T) {
+// The cap must equal the real minimum: larger rejects valid snapshots,
+// smaller (or zero) lets a bogus count through to the allocation.
+func TestMinEntityBytesIsExact(t *testing.T) {
 	var c codec.W
 	encodeEntity(&c, &Entity{})
-	if len(c.B) < minEntityBytes {
-		t.Fatalf("empty entity encodes to %d bytes, bound is %d", len(c.B), minEntityBytes)
+	if len(c.B) != minEntityBytes {
+		t.Fatalf("empty entity encodes to %d bytes, minEntityBytes is %d", len(c.B), minEntityBytes)
+	}
+}
+
+// snapshotHeader writes a version-1 header with no players.
+func snapshotHeader(players uint8) codec.W {
+	var c codec.W
+	c.U8(stateVersion)
+	c.U64(1)
+	c.U32(0)
+	c.U64(1)
+	c.U32(1)
+	c.U8(players)
+	for i := uint8(0); i < players; i++ {
+		c.I32(0)
+		c.Bool(true)
+	}
+	return c
+}
+
+func TestDecodeSnapshotHugeCountAllocatesNothing(t *testing.T) {
+	c := snapshotHeader(0)
+	c.U32(1 << 31)
+	c.B = append(c.B, make([]byte, 16)...)
+	allocs := testing.AllocsPerRun(20, func() {
+		if _, err := DecodeSnapshot(c.B); err != ErrBadSnapshot {
+			t.Fatalf("err %v", err)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("%v allocations for a 2^31 entity count", allocs)
+	}
+}
+
+func TestDecodeSnapshotPlayerCap(t *testing.T) {
+	for _, c := range []struct {
+		n  uint8
+		ok bool
+	}{{MaxPlayers, true}, {MaxPlayers + 1, false}} {
+		w := snapshotHeader(c.n)
+		w.U32(0)
+		if _, err := DecodeSnapshot(w.B); (err == nil) != c.ok {
+			t.Fatalf("%d players: err %v", c.n, err)
+		}
+	}
+}
+
+func TestDecodeSnapshotRejectsUnsortedIDs(t *testing.T) {
+	w := New(1, 2)
+	b := w.EncodeState()
+	if _, err := DecodeSnapshot(b); err != nil {
+		t.Fatal(err)
+	}
+	w.Entities[0].ID, w.Entities[1].ID = w.Entities[1].ID, w.Entities[0].ID
+	if _, err := DecodeSnapshot(w.EncodeState()); err != ErrBadSnapshot {
+		t.Fatalf("descending IDs: err %v", err)
+	}
+	w.Entities[0].ID = w.Entities[1].ID
+	if _, err := DecodeSnapshot(w.EncodeState()); err != ErrBadSnapshot {
+		t.Fatalf("duplicate IDs: err %v", err)
 	}
 }
 
