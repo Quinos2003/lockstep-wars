@@ -5,7 +5,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"log"
@@ -14,10 +13,10 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
+	"github.com/Quinos2003/lockstep-wars/internal/adapters/inbound/rooms"
 	"github.com/Quinos2003/lockstep-wars/internal/adapters/inbound/static"
 	"github.com/Quinos2003/lockstep-wars/internal/adapters/inbound/ws"
 	"github.com/Quinos2003/lockstep-wars/internal/adapters/outbound/entropy"
@@ -63,21 +62,9 @@ func main() {
 	mux.Handle("/ws", wsh)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
 	if *roomsAPI {
-		// Rooms() takes the service lock, so callers share a small budget.
-		var mu sync.Mutex
-		var last time.Time
-		mux.HandleFunc("/api/rooms", func(w http.ResponseWriter, _ *http.Request) {
-			mu.Lock()
-			if time.Since(last) < 200*time.Millisecond {
-				mu.Unlock()
-				http.Error(w, "slow down", http.StatusTooManyRequests)
-				return
-			}
-			last = time.Now()
-			mu.Unlock()
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(svc.Rooms())
-		})
+		// Rooms() takes the service lock; the handler builds it at most once
+		// per second and serves every lobby tab from that copy.
+		mux.Handle("/api/rooms", &rooms.Handler{List: func() any { return svc.Rooms() }, TTL: time.Second})
 	}
 	mux.Handle("/", static.New(*staticDir))
 
