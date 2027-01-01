@@ -289,10 +289,14 @@ func (w *World) updateBuilding(b *Entity) {
 // field drops back to its own A* path.
 func (w *World) flowStep(u *Entity) bool {
 	t := TileOf(u.Pos)
-	if max32(abs32(t.X-u.Goal.X), abs32(t.Y-u.Goal.Y)) <= u.Spread {
+	f := w.flowTo(u.Goal)
+	// Arrival needs both: near the goal as the crow flies, and near it by
+	// walking. A tile just across a wall is close in tiles but far by path,
+	// and a group stopping there would never cross.
+	if c := f.CostAt(w.Grid, t); c != unreachable && c <= u.Spread*costDiagonal &&
+		max32(abs32(t.X-u.Goal.X), abs32(t.Y-u.Goal.Y)) <= u.Spread {
 		return true
 	}
-	f := w.flowTo(u.Goal)
 	next, ok := f.Next(w.Grid, t)
 	if !ok {
 		u.Flow = false
