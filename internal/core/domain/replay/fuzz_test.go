@@ -11,7 +11,7 @@ func FuzzDecode(f *testing.F) {
 	r, _ := record(3, 2, 40)
 	f.Add(r.Encode())
 	f.Add([]byte("LSWR"))
-	f.Add(append([]byte("LSWR\x01"), make([]byte, 20)...))
+	f.Add(append([]byte("LSWR\x02"), make([]byte, 20)...))
 	f.Fuzz(func(t *testing.T, b []byte) {
 		got, err := Decode(b)
 		if err != nil {

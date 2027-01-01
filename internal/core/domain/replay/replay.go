@@ -1,5 +1,10 @@
 // Package replay stores a match as its input log: seed, players and every
 // bundle in order. Playing the log through the sim reproduces the match.
+//
+// A replay also records the sim rules version and the state hash every
+// CheckpointEvery ticks plus at the end, so a file recorded under other
+// rules is refused and a file that no longer plays the same game says where
+// it diverged instead of quietly showing a different match.
 package replay
 
 import (
@@ -12,8 +17,11 @@ import (
 
 const (
 	magic   = "LSWR"
-	version = 1
+	version = 2
 )
+
+// CheckpointEvery is the tick spacing of recorded state hashes.
+const CheckpointEvery = 100
 
 // Replay is a recorded match.
 type Replay struct {
@@ -21,18 +29,32 @@ type Replay struct {
 	TickRate uint8
 	Names    []string
 	Bundles  []protocol.Bundle
+	// Checkpoints[i] is the state hash after (i+1)*CheckpointEvery ticks,
+	// and Final the hash after the last bundle. Seal fills both.
+	Checkpoints []uint64
+	Final       uint64
 }
 
-// ErrBadReplay is returned for undecodable replay bytes.
-var ErrBadReplay = errors.New("replay: bad file")
+var (
+	// ErrBadReplay is returned for undecodable replay bytes.
+	ErrBadReplay = errors.New("replay: bad file")
+	// ErrRulesVersion is returned for a replay recorded under other rules.
+	ErrRulesVersion = errors.New("replay: recorded with a different sim rules version")
+	// ErrDiverged is returned by Verify when playback misses a checkpoint.
+	ErrDiverged = errors.New("replay: playback diverged from the recording")
+)
 
 // Encode serialises a replay.
 func (r Replay) Encode() []byte {
 	var w codec.W
 	w.B = append(w.B, magic...)
 	w.U8(version)
+	w.U16(sim.RulesVersion)
 	w.U64(r.Seed)
 	w.U8(r.TickRate)
+	if len(r.Names) > 0xff {
+		panic("replay: name count does not fit the file format")
+	}
 	w.U8(uint8(len(r.Names)))
 	for _, n := range r.Names {
 		w.Str(n)
@@ -41,6 +63,11 @@ func (r Replay) Encode() []byte {
 	for _, b := range r.Bundles {
 		protocol.EncodeBundle(&w, b)
 	}
+	w.U32(uint32(len(r.Checkpoints)))
+	for _, h := range r.Checkpoints {
+		w.U64(h)
+	}
+	w.U64(r.Final)
 	return w.B
 }
 
@@ -53,9 +80,15 @@ func Decode(b []byte) (Replay, error) {
 	if rd.U8() != version {
 		return Replay{}, ErrBadReplay
 	}
+	if v := rd.U16(); rd.Err == nil && v != sim.RulesVersion {
+		return Replay{}, ErrRulesVersion
+	}
 	var r Replay
 	r.Seed = rd.U64()
 	r.TickRate = rd.U8()
+	if r.TickRate != sim.TickRate {
+		return Replay{}, ErrBadReplay
+	}
 	n := int(rd.U8())
 	if n < 1 || n > sim.MaxPlayers {
 		return Replay{}, ErrBadReplay
@@ -71,6 +104,14 @@ func Decode(b []byte) (Replay, error) {
 		}
 		r.Bundles = append(r.Bundles, bd)
 	}
+	nc := rd.U32()
+	if rd.Err == nil && nc != uint32(len(r.Bundles)/CheckpointEvery) {
+		return Replay{}, ErrBadReplay
+	}
+	for i := uint32(0); i < nc && rd.Err == nil; i++ {
+		r.Checkpoints = append(r.Checkpoints, rd.U64())
+	}
+	r.Final = rd.U64()
 	if err := rd.Done(); err != nil {
 		return Replay{}, ErrBadReplay
 	}
@@ -97,6 +138,40 @@ func (r Replay) Play(onTick func(w *sim.World)) *sim.World {
 		}
 	}
 	return w
+}
+
+// hashes plays the replay and returns its checkpoints and final hash.
+func (r Replay) hashes() ([]uint64, uint64) {
+	var cps []uint64
+	n := 0
+	w := r.Play(func(w *sim.World) {
+		n++
+		if n%CheckpointEvery == 0 {
+			cps = append(cps, w.Hash())
+		}
+	})
+	return cps, w.Hash()
+}
+
+// Seal plays the replay and records its checkpoints and final hash. Call
+// it once the bundle log is complete, before Encode.
+func (r *Replay) Seal() { r.Checkpoints, r.Final = r.hashes() }
+
+// Verify plays the replay and compares it with the recorded hashes. It
+// returns the tick of the first missed checkpoint (the final tick for the
+// final hash) with ErrDiverged, or -1 and nil when playback matches.
+func (r Replay) Verify() (int, error) {
+	cps, final := r.hashes()
+	if i := FirstDivergence(cps, r.Checkpoints); i >= 0 || len(cps) != len(r.Checkpoints) {
+		if i < 0 {
+			i = min(len(cps), len(r.Checkpoints))
+		}
+		return (i + 1) * CheckpointEvery, ErrDiverged
+	}
+	if final != r.Final {
+		return len(r.Bundles), ErrDiverged
+	}
+	return -1, nil
 }
 
 // FirstDivergence returns the first index where two per-tick hash logs

@@ -26,6 +26,7 @@ func record(seed uint64, players, ticks int) (Replay, []uint64) {
 		w.Step(append([]sim.Input(nil), in...))
 		hashes = append(hashes, w.Hash())
 	}
+	r.Seal()
 	return r, hashes
 }
 
@@ -97,5 +98,79 @@ func TestDesyncDetectedAtFirstDivergingTick(t *testing.T) {
 	diff := sim.Diff(a, b, "good", "bad")
 	if len(diff) != 1 || !strings.Contains(diff[0], "hp: good=") {
 		t.Fatalf("diff = %v", diff)
+	}
+}
+
+func TestProtocolAndSimAgreeOnMaxPlayers(t *testing.T) {
+	if protocol.MaxPlayers != sim.MaxPlayers {
+		t.Fatalf("protocol.MaxPlayers %d, sim.MaxPlayers %d", protocol.MaxPlayers, sim.MaxPlayers)
+	}
+}
+
+func TestSealRecordsCheckpoints(t *testing.T) {
+	r, live := record(5, 2, 450)
+	if len(r.Checkpoints) != 4 || r.Final != live[len(live)-1] {
+		t.Fatalf("%d checkpoints, final %#x want %#x", len(r.Checkpoints), r.Final, live[len(live)-1])
+	}
+	for i, h := range r.Checkpoints {
+		if want := live[(i+1)*CheckpointEvery-1]; h != want {
+			t.Fatalf("checkpoint %d: %#x, want %#x", i, h, want)
+		}
+	}
+	if tick, err := r.Verify(); err != nil || tick != -1 {
+		t.Fatalf("clean replay: tick %d err %v", tick, err)
+	}
+}
+
+// A replay that plays a different game reports the first checkpoint it
+// misses, instead of quietly showing another match.
+func TestVerifyFindsDivergence(t *testing.T) {
+	r, _ := record(5, 2, 450)
+	r.Checkpoints[2] ^= 1
+	if tick, err := r.Verify(); err != ErrDiverged || tick != 300 {
+		t.Fatalf("bad checkpoint 3: tick %d err %v", tick, err)
+	}
+	r, _ = record(5, 2, 450)
+	r.Final ^= 1
+	if tick, err := r.Verify(); err != ErrDiverged || tick != 450 {
+		t.Fatalf("bad final: tick %d err %v", tick, err)
+	}
+	r, _ = record(5, 2, 450)
+	r.Checkpoints = r.Checkpoints[:2]
+	if tick, err := r.Verify(); err != ErrDiverged || tick != 300 {
+		t.Fatalf("missing checkpoint: tick %d err %v", tick, err)
+	}
+	// Dropping every input from tick 150 on changes the game from there.
+	r, _ = record(5, 2, 450)
+	for i := 150; i < len(r.Bundles); i++ {
+		r.Bundles[i].Inputs = nil
+	}
+	if tick, err := r.Verify(); err != ErrDiverged || tick != 200 {
+		t.Fatalf("edited inputs: tick %d err %v", tick, err)
+	}
+}
+
+func TestDecodeRejectsOtherRulesAndRates(t *testing.T) {
+	r, _ := record(5, 2, 120)
+	good := r.Encode()
+	if _, err := Decode(good); err != nil {
+		t.Fatal(err)
+	}
+	// Bytes after magic and file version: rules version (u16), seed (u64),
+	// tick rate (u8).
+	at := len(magic) + 1
+	rules := append([]byte(nil), good...)
+	rules[at]++
+	if _, err := Decode(rules); err != ErrRulesVersion {
+		t.Fatalf("other rules version: err %v", err)
+	}
+	rate := append([]byte(nil), good...)
+	rate[at+2+8]++
+	if _, err := Decode(rate); err != ErrBadReplay {
+		t.Fatalf("other tick rate: err %v", err)
+	}
+	r.Checkpoints = append(r.Checkpoints, 1)
+	if _, err := Decode(r.Encode()); err != ErrBadReplay {
+		t.Fatalf("checkpoint count not matching bundles: err %v", err)
 	}
 }
