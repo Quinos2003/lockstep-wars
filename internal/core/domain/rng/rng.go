@@ -36,12 +36,20 @@ func (r *R) Uint64() uint64 {
 	return x * 0x2545F4914F6CDD1D
 }
 
-// Intn returns a value in [0, n). n must be > 0.
+// Intn returns a value in [0, n). It panics if n <= 0, like math/rand:
+// a non-positive bound is a caller bug, and silently returning garbage
+// would desync peers later instead of failing here.
+//
+// The modulo has a bias of at most n/2^64, far below anything the sim can
+// observe, and it keeps one draw per call so the stream stays predictable.
 func (r *R) Intn(n int) int {
+	if n <= 0 {
+		panic("rng: Intn bound must be positive")
+	}
 	return int(r.Uint64() % uint64(n))
 }
 
-// Range returns a value in [lo, hi].
+// Range returns a value in [lo, hi]. It panics if hi < lo.
 func (r *R) Range(lo, hi int) int {
 	return lo + r.Intn(hi-lo+1)
 }
