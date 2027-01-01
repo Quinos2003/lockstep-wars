@@ -79,8 +79,12 @@ func octile(a, b Tile) int32 {
 // FindPath returns tile indices from start (exclusive) to the walkable
 // tile nearest goal that satisfies done. If no tile satisfies done, it
 // returns a path to the reachable tile with the smallest heuristic, so units
-// always get as close as they can.
+// always get as close as they can. It returns nil if start is off the map
+// or done is nil.
 func (g *Grid) FindPath(start, goal Tile, done func(Tile) bool) []int32 {
+	if !g.In(start) || done == nil {
+		return nil
+	}
 	n := g.W * g.H
 	gScore := make([]int32, n)
 	from := make([]int32, n)

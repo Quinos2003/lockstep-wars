@@ -56,13 +56,21 @@ func (g *Grid) FootprintFree(origin Tile, size int32) bool {
 	return true
 }
 
+// mark adds delta to the occupancy count of every on-map tile in the
+// footprint. A count leaving [0, 255] means a building was removed twice or
+// stacked absurdly: that is a sim bug, and wrapping would silently leave a
+// tile blocked forever, so it panics (identically on every peer).
 func (g *Grid) mark(origin Tile, size int32, delta int) {
 	for dy := int32(0); dy < size; dy++ {
 		for dx := int32(0); dx < size; dx++ {
 			t := Tile{origin.X + dx, origin.Y + dy}
 			if g.In(t) {
 				i := g.Idx(t)
-				g.Blocked[i] = uint8(int(g.Blocked[i]) + delta)
+				v := int(g.Blocked[i]) + delta
+				if v < 0 || v > 255 {
+					panic("sim: grid occupancy out of range")
+				}
+				g.Blocked[i] = uint8(v)
 			}
 		}
 	}
