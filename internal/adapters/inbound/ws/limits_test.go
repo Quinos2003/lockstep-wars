@@ -30,6 +30,9 @@ type nopLog struct{}
 
 func (nopLog) Printf(string, ...any) {}
 
+// hello is a valid first frame; the adapter closes anything else.
+var hello = protocol.Encode(protocol.Hello{Room: "r", Name: "n", Players: 2})
+
 func serve(t *testing.T, h *ws.Handler) (string, context.Context) {
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
@@ -69,7 +72,7 @@ func TestFrameRateLimitDropsFlooder(t *testing.T) {
 	}
 	defer c.CloseNow()
 	for i := 0; i < 20; i++ {
-		if c.Write(ctx, websocket.MessageBinary, []byte{1}) != nil {
+		if c.Write(ctx, websocket.MessageBinary, hello) != nil {
 			break
 		}
 	}
@@ -188,7 +191,7 @@ func TestQueueBytesCap(t *testing.T) {
 	}
 	defer c.CloseNow()
 	c.SetReadLimit(64 << 20) // so only the server's queue cap can drop it
-	if err := c.Write(ctx, websocket.MessageBinary, []byte{1}); err != nil {
+	if err := c.Write(ctx, websocket.MessageBinary, hello); err != nil {
 		t.Fatal(err)
 	}
 	var p ports.Peer
@@ -246,7 +249,7 @@ func TestUnansweredPingsDropTheClient(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer alive.CloseNow()
-	_ = alive.Write(ctx, websocket.MessageBinary, []byte{1})
+	_ = alive.Write(ctx, websocket.MessageBinary, hello)
 	rctx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
 	_, _, err = alive.Read(rctx)
 	cancel()
@@ -260,7 +263,7 @@ func TestUnansweredPingsDropTheClient(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer dead.CloseNow()
-	_ = dead.Write(ctx, websocket.MessageBinary, []byte{1})
+	_ = dead.Write(ctx, websocket.MessageBinary, hello)
 	time.Sleep(400 * time.Millisecond)
 	if !closedSoon(ctx, dead) {
 		t.Fatal("a client that never answered pings was kept")
@@ -290,7 +293,7 @@ func TestReadLimitWidensOnlyForOneSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.CloseNow()
-	_ = c.Write(ctx, websocket.MessageBinary, []byte{1})
+	_ = c.Write(ctx, websocket.MessageBinary, hello)
 	var p ports.Peer
 	for i := 0; i < 100 && p == nil; i++ {
 		time.Sleep(10 * time.Millisecond)
@@ -368,7 +371,7 @@ func TestCloseAllFlushesAndCloses(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.CloseNow()
-	_ = c.Write(ctx, websocket.MessageBinary, []byte{1})
+	_ = c.Write(ctx, websocket.MessageBinary, hello)
 	var p ports.Peer
 	for i := 0; i < 100 && p == nil; i++ {
 		time.Sleep(10 * time.Millisecond)
@@ -404,4 +407,28 @@ func TestCloseAllFlushesAndCloses(t *testing.T) {
 		t.Fatalf("close status %v", err)
 	}
 	<-done
+}
+
+// A connection whose first frame is not a Hello is closed, so a junk frame
+// cannot reset the hello deadline and hold a slot forever.
+func TestFirstFrameMustBeHello(t *testing.T) {
+	r := &nopRelay{}
+	url, ctx := serve(t, &ws.Handler{Relay: r, Log: nopLog{}})
+	for _, first := range [][]byte{{1}, protocol.Encode(protocol.Hash{Tick: 1})} {
+		c, _, err := websocket.Dial(ctx, url, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = c.Write(ctx, websocket.MessageBinary, first)
+		_, _, err = c.Read(ctx)
+		if websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
+			t.Fatalf("first frame % x: close %v, want policy violation", first, err)
+		}
+		c.CloseNow()
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.frames != 0 {
+		t.Fatalf("relay saw %d frames from non-clients", r.frames)
+	}
 }
