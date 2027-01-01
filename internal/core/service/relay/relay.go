@@ -157,9 +157,33 @@ type sealer struct {
 	cps     []uint64
 	broken  bool   // the sim panicked; no replay and no more checkpoints
 	cpEvery uint32 // keep the world state every this many ticks (0 = never)
+	cpMax   int    // largest state kept; 0 means protocol.MaxSnapshotBytes
+	cpBig   bool   // an oversize state was already logged
 
 	cpMu sync.Mutex
 	cp   *protocol.Checkpoint // latest state kept for reconnects
+}
+
+// keepCheckpoint stores the current state for reconnects. A state too big
+// for one Checkpoint frame would make every reconnecting client's decode
+// fail, so it keeps the previous checkpoint instead and logs once.
+func (z *sealer) keepCheckpoint(log ports.Logger) {
+	data := z.w.EncodeState()
+	max := z.cpMax
+	if max == 0 {
+		max = protocol.MaxSnapshotBytes
+	}
+	if len(data) > max {
+		if !z.cpBig {
+			z.cpBig = true
+			log.Printf("replay sealer: state at tick %d is %d bytes, over the %d checkpoint limit; keeping the previous checkpoint", z.w.Tick-1, len(data), max)
+		}
+		return
+	}
+	cp := &protocol.Checkpoint{Tick: z.w.Tick - 1, Data: data}
+	z.cpMu.Lock()
+	z.cp = cp
+	z.cpMu.Unlock()
 }
 
 // checkpoint returns the latest kept state, or nil.
@@ -206,10 +230,7 @@ func (z *sealer) advance(log ports.Logger) {
 			z.cps = append(z.cps, z.w.Hash()) // hash only where it is kept
 		}
 		if z.cpEvery > 0 && z.w.Tick%z.cpEvery == 0 {
-			cp := &protocol.Checkpoint{Tick: z.w.Tick - 1, Data: z.w.EncodeState()}
-			z.cpMu.Lock()
-			z.cp = cp
-			z.cpMu.Unlock()
+			z.keepCheckpoint(log)
 		}
 	}
 }
@@ -518,7 +539,7 @@ const catchupChunkBytes = 256 << 10
 func (s *Service) catchUp(p ports.Peer, r *room) {
 	send(p, protocol.Start{Seed: r.seed, Names: r.names()})
 	bundles := r.log
-	if cp := r.seal.checkpoint(); cp != nil && int(cp.Tick) < len(r.log) {
+	if cp := r.seal.checkpoint(); cp != nil { // built from r.log, so cp.Tick < len(r.log)
 		send(p, *cp)
 		bundles = r.log[cp.Tick+1:]
 	}
