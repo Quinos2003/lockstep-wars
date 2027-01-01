@@ -88,8 +88,8 @@ func (w *World) hit(attacker, target *Entity) {
 	if dmg < 1 {
 		dmg = 1
 	}
-	target.HP -= dmg
-	if target.HP > 0 && target.IsUnit() && target.Kind != KindDrone && target.Order == OrderIdle {
+	target.dmg += dmg // applied after every entity has acted
+	if target.HP-target.dmg > 0 && target.IsUnit() && target.Kind != KindDrone && target.Order == OrderIdle {
 		w.order(target, OrderAttack, attacker.ID, TileOf(attacker.Pos))
 		target.Auto = true
 	}
@@ -122,6 +122,9 @@ func (w *World) nearestOwn(u *Entity, kind Kind, owner PlayerID, maxDist int32) 
 		if e.HP <= 0 || e.Kind != kind || e.Owner != owner || !e.Complete() {
 			continue
 		}
+		if kind == KindOre && e.Amount <= 0 {
+			continue
+		}
 		d := fixed.DistSq(u.Pos, e.Pos)
 		if maxDist > 0 && d > limit.Mul(limit) {
 			continue
@@ -135,6 +138,9 @@ func (w *World) nearestOwn(u *Entity, kind Kind, owner PlayerID, maxDist int32) 
 
 func (w *World) updateGather(u *Entity) {
 	node := w.Entity(u.Target)
+	if node != nil && node.Amount <= 0 {
+		node = nil // emptied earlier this tick; removed in applyDamage
+	}
 	if node == nil && u.Phase != GatherReturning {
 		next := w.nearestOwn(u, KindOre, Neutral, OreSearchDist)
 		if next == nil {
@@ -167,10 +173,7 @@ func (w *World) updateGather(u *Entity) {
 		if node.Amount < amt {
 			amt = node.Amount
 		}
-		node.Amount -= amt
-		if node.Amount <= 0 {
-			node.HP = 0
-		}
+		node.Amount -= amt // the node is removed in applyDamage once empty
 		u.Carry = amt
 		u.Work = 0
 		u.Phase = GatherReturning
@@ -206,6 +209,12 @@ func (w *World) updateBuild(u *Entity) {
 		}
 		return
 	}
+	// An own unfinished building of this kind already on the site (its
+	// builder died) is resumed rather than blocking the tiles forever.
+	if b := w.siteAt(u.Owner, k, origin); b != nil {
+		w.order(u, OrderConstruct, b.ID, origin)
+		return
+	}
 	if !w.Grid.FootprintFree(origin, s.Size) || w.unitsOnFootprint(origin, s.Size) || w.Players[u.Owner].Ore < s.Cost {
 		w.idle(u)
 		return
@@ -214,6 +223,15 @@ func (w *World) updateBuild(u *Entity) {
 	b := w.spawnBuilding(u.Owner, k, origin)
 	b.Progress = 0
 	w.order(u, OrderConstruct, b.ID, origin)
+}
+
+func (w *World) siteAt(owner PlayerID, k Kind, origin Tile) *Entity {
+	for _, e := range w.Entities {
+		if e.HP > 0 && e.Owner == owner && e.Kind == k && e.Origin == origin && !e.Complete() {
+			return e
+		}
+	}
+	return nil
 }
 
 func (w *World) unitsOnFootprint(origin Tile, size int32) bool {

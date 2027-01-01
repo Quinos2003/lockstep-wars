@@ -173,6 +173,11 @@ type Entity struct {
 
 	// Ore.
 	Amount int32
+
+	// dmg is damage taken this tick, applied after every entity has acted
+	// so that the ID order never decides who strikes first. It is always
+	// zero between ticks, so it never reaches the state encoding.
+	dmg int32
 }
 
 // Complete reports whether a building has finished construction.

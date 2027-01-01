@@ -129,7 +129,12 @@ func (w *World) spawnUnitNear(owner PlayerID, k Kind, b *Entity) *Entity {
 }
 
 // Step advances the world by one tick using the inputs scheduled for it.
-// The input slice is sorted in place.
+// The input slice is sorted in place; callers that keep a bundle for replay
+// must not rely on its original order.
+//
+// Every entity alive at the start of the tick acts, in ID order. Damage is
+// queued and applied only after all of them have acted, so two units that
+// trade blows in the same tick both land them whatever their IDs.
 func (w *World) Step(inputs []Input) {
 	sortInputs(inputs)
 	for _, in := range inputs {
@@ -154,10 +159,27 @@ func (w *World) Step(inputs []Input) {
 			w.updateBuilding(e)
 		}
 	}
+	w.applyDamage()
 	w.removeDead()
-	w.updatePlayers()
+	if w.updatePlayers() {
+		w.removeDead()
+	}
 	w.Fog.update(w)
 	w.Tick++
+}
+
+// applyDamage settles the tick's queued damage and kills depleted ore.
+// Ore amounts drop immediately when mined, so the first drone (by ID) to
+// finish mining a nearly empty node in a tick takes what is left; the node
+// itself only disappears here, after everyone has acted.
+func (w *World) applyDamage() {
+	for _, e := range w.Entities {
+		e.HP -= e.dmg
+		e.dmg = 0
+		if e.Kind == KindOre && e.Amount <= 0 {
+			e.HP = 0
+		}
+	}
 }
 
 func (w *World) removeDead() {
@@ -177,18 +199,30 @@ func (w *World) removeDead() {
 	w.Entities = out
 }
 
-func (w *World) updatePlayers() {
+// updatePlayers eliminates players with no buildings left. Their remaining
+// units are removed with them, so an eliminated player cannot keep fighting.
+// It reports whether any unit was killed that way.
+func (w *World) updatePlayers() bool {
 	var has [MaxPlayers]bool
 	for _, e := range w.Entities {
 		if e.Owner != Neutral && !e.IsUnit() {
 			has[e.Owner] = true
 		}
 	}
+	killed := false
 	for p := range w.Players {
-		if w.Players[p].Alive && !has[p] {
-			w.Players[p].Alive = false
+		if !w.Players[p].Alive || has[p] {
+			continue
+		}
+		w.Players[p].Alive = false
+		for _, e := range w.Entities {
+			if e.Owner == PlayerID(p) && e.HP > 0 {
+				e.HP = 0
+				killed = true
+			}
 		}
 	}
+	return killed
 }
 
 // Winner returns the last player standing, or -1 while the game is on.
@@ -255,6 +289,8 @@ func (w *World) apply(p PlayerID, c Command) {
 			}
 		}
 	case CmdBuild:
+		// DecodeCommand already limits Build to KindFoundry; keep the
+		// check so apply stays safe on its own.
 		if len(c.Units) == 0 || c.Build != KindFoundry {
 			return
 		}
