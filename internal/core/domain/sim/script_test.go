@@ -39,6 +39,8 @@ func stateHash(w *World) uint64 {
 			b.I32(i)
 		}
 		b.Bool(e.Pathed)
+		b.Bool(e.Flow)
+		b.I32(e.Spread)
 		b.I32(e.Repath)
 		b.I32(e.Cooldown)
 		b.I32(e.Carry)
@@ -107,6 +109,13 @@ func scriptInputs(w *World) []Input {
 			if len(enemy) > 0 && len(army) > 0 {
 				add(Command{Kind: CmdAttack, Units: army, Target: enemy[0]})
 			}
+		case w.Tick == 1500:
+			// A group move, so flow fields and separation are pinned too.
+			group := append(owned(w, p, KindWarden), owned(w, p, KindSpark)...)
+			group = append(group, drones...)
+			if len(group) >= GroupMoveMin {
+				add(Command{Kind: CmdMove, Units: group, X: 24, Y: 24})
+			}
 		case w.Tick == 1600 && len(drones) > 1:
 			add(Command{Kind: CmdStop, Units: drones[:1]})
 			add(Command{Kind: CmdMove, Units: drones[1:2], X: 24, Y: 24})
@@ -117,7 +126,7 @@ func scriptInputs(w *World) []Input {
 
 // canonicalAt2000 pins World.Hash, the value peers compare, at the end of
 // the scripted game.
-const canonicalAt2000 = 0xca7f55ff0a45ba8e
+const canonicalAt2000 = 0x1c938188b18d4316
 
 // TestScriptedGameCharacterization is not independent: the hashes were
 // recorded from this implementation. It flags any behaviour change, and it
@@ -127,10 +136,10 @@ const canonicalAt2000 = 0xca7f55ff0a45ba8e
 func TestScriptedGameCharacterization(t *testing.T) {
 	w := New(3, 2)
 	want := map[uint32]uint64{
-		1:    0xf0c9498a7f8f85e3,
-		100:  0x00ea536516feb14a,
-		500:  0xeeed6ddd210baafb,
-		2000: 0x8df2a155e252d055,
+		1:    0x2c6c00996eda4431,
+		100:  0x1fc17331a855e815,
+		500:  0x75d2cf9770aeacab,
+		2000: 0x68e0026ed042ce44,
 	}
 	got := map[uint32]uint64{}
 	for w.Tick < 2000 {
@@ -138,6 +147,16 @@ func TestScriptedGameCharacterization(t *testing.T) {
 		switch w.Tick {
 		case 1, 100, 500, 2000:
 			got[w.Tick] = stateHash(w)
+		case 1501:
+			flowing := 0
+			for _, e := range w.Entities {
+				if e.Flow {
+					flowing++
+				}
+			}
+			if flowing == 0 {
+				t.Fatal("the scripted group move did not use flow fields")
+			}
 		}
 	}
 	if os.Getenv("SIM_PRINT_HASHES") != "" {

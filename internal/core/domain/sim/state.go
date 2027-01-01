@@ -10,7 +10,7 @@ import (
 )
 
 // stateVersion is bumped whenever the canonical encoding changes.
-const stateVersion = 1
+const stateVersion = 2
 
 // EncodeState writes the canonical byte form of everything that affects
 // future ticks: tick, RNG, ID counter, players and every entity field in ID
@@ -62,6 +62,8 @@ func encodeEntity(c *codec.W, e *Entity) {
 		c.I32(p)
 	}
 	c.Bool(e.Pathed)
+	c.Bool(e.Flow)
+	c.I32(e.Spread)
 	c.I32(e.Repath)
 	c.I32(e.Cooldown)
 	c.I32(e.Carry)
@@ -79,7 +81,7 @@ func encodeEntity(c *codec.W, e *Entity) {
 // minEntityBytes is the size of one encoded entity with an empty path and
 // queue, the smallest an entity can be. The decoder uses it to refuse entity
 // counts the input could not possibly hold before allocating.
-const minEntityBytes = 82
+const minEntityBytes = 87
 
 // Hash returns the FNV-1a 64 hash of the canonical state.
 func (w *World) Hash() uint64 { return HashBytes(w.EncodeState()) }
@@ -151,6 +153,8 @@ func DecodeSnapshot(b []byte) (Snapshot, error) {
 			e.Path = append(e.Path, r.I32())
 		}
 		e.Pathed = r.Bool()
+		e.Flow = r.Bool()
+		e.Spread = r.I32()
 		e.Repath = r.I32()
 		e.Cooldown = r.I32()
 		e.Carry = r.I32()
@@ -203,6 +207,8 @@ func entityFields(e Entity) []field {
 		{"phase", itoa(int64(e.Phase))},
 		{"path", path},
 		{"pathed", strconv.FormatBool(e.Pathed)},
+		{"flow", strconv.FormatBool(e.Flow)},
+		{"spread", itoa(int64(e.Spread))},
 		{"repath", itoa(int64(e.Repath))},
 		{"cooldown", itoa(int64(e.Cooldown))},
 		{"carry", itoa(int64(e.Carry))},

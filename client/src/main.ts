@@ -118,7 +118,7 @@ async function boot(): Promise<void> {
     let banner = `room ${join.room} · ${me}`;
     if (s.phase === "lobby") banner = `waiting for players (${s.roomSize} needed)…`;
     if (s.phase === "connecting") banner = "connecting…";
-    if (s.error) banner = "error: " + s.error;
+    if (s.error) banner = s.error === "server restarting" ? "server restarted: reload to rejoin" : "error: " + s.error;
     if (s.winner >= 0) banner = s.winner === s.slot ? "victory" : `${s.players?.[s.winner]?.name ?? "?"} wins`;
     else if (s.slot >= 0 && s.players && !s.players[s.slot]?.alive) banner = "defeated";
     if (s.phase === "playing" && s.pending > 50) banner = `catching up: ${s.pending} ticks to go…`;

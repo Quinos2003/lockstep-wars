@@ -10,9 +10,10 @@ import (
 // new field fails TestEveryFieldIsHashedAndDiffed until it is either
 // encoded or listed here.
 var notEncoded = map[string]string{
-	"World.Grid": "terrain is derived from Seed; Blocked is derived from the entities",
-	"World.Fog":  "presentation only and history-dependent, so late joiners would differ",
-	"Entity.dmg": "pending damage, always zero between ticks",
+	"World.Grid":  "terrain is derived from Seed; Blocked is derived from the entities",
+	"World.Fog":   "presentation only and history-dependent, so late joiners would differ",
+	"Entity.dmg":  "pending damage, always zero between ticks",
+	"World.flows": "flow field cache; each field is a pure function of goal and grid, so dropping the cache changes nothing",
 }
 
 // bump changes v to a different value of the same type.

@@ -10,7 +10,7 @@ import "github.com/Quinos2003/lockstep-wars/internal/core/domain/fixed"
 // RulesVersion identifies the sim's behaviour. Bump it whenever a change
 // makes the same inputs play out differently: replays record it and refuse
 // to play under other rules.
-const RulesVersion uint16 = 1
+const RulesVersion uint16 = 2
 
 // TickRate is the number of sim ticks per second.
 const TickRate = 10
@@ -169,6 +169,8 @@ type Entity struct {
 	Phase     uint8
 	Path      []int32 // tile indices still to walk
 	Pathed    bool    // a path has been computed for the current goal
+	Flow      bool    // moving as part of a group, following a flow field
+	Spread    int32   // group arrival radius in tiles
 	Repath    int32   // ticks until the path is recomputed
 	Cooldown  int32
 	Carry     int32
