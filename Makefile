@@ -25,7 +25,7 @@ wasm:
 	cp "$(WASM_EXEC)" client/dist/wasm_exec.js
 
 client: wasm
-	cd client && npm install --no-audit --no-fund && npm run build
+	cd client && npm ci --no-audit --no-fund && npm run build
 
 run:
 	go run ./cmd/relay
