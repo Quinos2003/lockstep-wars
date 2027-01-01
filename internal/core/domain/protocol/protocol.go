@@ -30,11 +30,32 @@ const (
 // Spectator is the slot value given to observers.
 const Spectator uint8 = 255
 
-// Limits that keep a hostile peer from making the relay allocate a lot.
+// Limits that keep a hostile peer (client, relay or replay file) from
+// making anyone allocate a lot. Decode rejects any frame over them, and the
+// encoders panic on counts their wire type cannot hold, which these limits
+// keep unreachable.
 const (
-	MaxCommandBytes  = 1024
-	MaxNameLen       = 32
-	MaxSnapshotBytes = 1 << 20
+	MaxCommandBytes = 1024
+	// MaxNameLen is the longest room or player name, in characters, after
+	// the relay cleans it. MaxNameBytes allows for multi-byte UTF-8.
+	MaxNameLen   = 32
+	MaxNameBytes = 4 * MaxNameLen
+	// MaxTokenLen fits the relay's 256-bit hex resume token.
+	MaxTokenLen = 64
+	// MaxTextLen caps an error text and each desync report line.
+	MaxTextLen     = 1024
+	MaxDesyncLines = 256
+	// MaxPlayers matches sim.MaxPlayers (protocol does not import the sim).
+	MaxPlayers = 6
+	// MaxInputsPerPlayerPerTick is how many commands one player may have in
+	// one tick. The relay drops extras deterministically when it builds a
+	// bundle; Decode rejects a bundle holding more than the total.
+	MaxInputsPerPlayerPerTick = 8
+	MaxBundleInputs           = MaxPlayers * MaxInputsPerPlayerPerTick
+	MaxSnapshotBytes          = 1 << 20
+	// MaxFrameBytes is the largest frame a client sends (a snapshot plus its
+	// header). The relay sets its websocket read limit from it.
+	MaxFrameBytes = MaxSnapshotBytes + 1024
 )
 
 // Message is any protocol message.
@@ -142,8 +163,18 @@ func (m Welcome) encode(w *codec.W) {
 	w.U8(m.Players)
 }
 
+// mustFit panics when a count does not fit its wire width. Writing a
+// truncated count would produce a frame every receiver rejects, which looks
+// like a desync; the limits above keep this unreachable.
+func mustFit(what string, n, max int) {
+	if n > max {
+		panic("protocol: " + what + " count does not fit the wire format")
+	}
+}
+
 func (m Start) encode(w *codec.W) {
 	w.U64(m.Seed)
+	mustFit("start names", len(m.Names), 0xff)
 	w.U8(uint8(len(m.Names)))
 	for _, n := range m.Names {
 		w.Str(n)
@@ -161,6 +192,7 @@ func (m Bundle) encode(w *codec.W) { EncodeBundle(w, m) }
 // EncodeBundle writes a bundle body; replays reuse it.
 func EncodeBundle(w *codec.W, m Bundle) {
 	w.U32(m.Tick)
+	mustFit("bundle inputs", len(m.Inputs), 0xffff)
 	w.U16(uint16(len(m.Inputs)))
 	for _, in := range m.Inputs {
 		w.U8(in.Player)
@@ -209,15 +241,41 @@ func Encode(m Message) []byte {
 // ErrBadMessage is returned for malformed frames.
 var ErrBadMessage = errors.New("protocol: bad message")
 
-// DecodeBundle reads a bundle body.
+// errLimit is set on a reader when a count is over a protocol limit.
+var errLimit = errors.New("protocol: over limit")
+
+// DecodeBundle reads a bundle body. A bundle over MaxBundleInputs, an input
+// for a player past MaxPlayers or a command over MaxCommandBytes sets
+// r.Err, so a bad relay or replay file cannot push them into a client.
 func DecodeBundle(r *codec.R) Bundle {
 	var b Bundle
 	b.Tick = r.U32()
 	n := int(r.U16())
+	if n > MaxBundleInputs {
+		r.Err = errLimit
+		return Bundle{}
+	}
 	for i := 0; i < n && r.Err == nil; i++ {
-		b.Inputs = append(b.Inputs, BundleInput{Player: r.U8(), Seq: r.U32(), Data: r.Bytes()})
+		in := BundleInput{Player: r.U8(), Seq: r.U32(), Data: r.BytesMax(MaxCommandBytes)}
+		if in.Player >= MaxPlayers && r.Err == nil {
+			r.Err = errLimit
+		}
+		b.Inputs = append(b.Inputs, in)
 	}
 	return b
+}
+
+func decodeNames(r *codec.R) []string {
+	n := int(r.U8())
+	if n > MaxPlayers {
+		r.Err = errLimit
+		return nil
+	}
+	var out []string
+	for i := 0; i < n && r.Err == nil; i++ {
+		out = append(out, r.StrMax(MaxNameBytes))
+	}
+	return out
 }
 
 // Decode parses a frame.
@@ -227,22 +285,22 @@ func Decode(b []byte) (Message, error) {
 	var m Message
 	switch t {
 	case TypeHello:
-		m = Hello{Room: r.Str(), Name: r.Str(), Players: r.U8(), Token: r.Str(), Spectate: r.Bool()}
-	case TypeWelcome:
-		m = Welcome{Slot: r.U8(), Token: r.Str(), InputDelay: r.U8(), TickRate: r.U8(), Players: r.U8()}
-	case TypeStart:
-		s := Start{Seed: r.U64()}
-		n := int(r.U8())
-		for i := 0; i < n && r.Err == nil; i++ {
-			s.Names = append(s.Names, r.Str())
-		}
-		m = s
-	case TypeInput:
-		in := Input{Tick: r.U32(), Seq: r.U32(), Data: r.Bytes()}
-		if len(in.Data) > MaxCommandBytes {
+		h := Hello{Room: r.StrMax(MaxNameBytes), Name: r.StrMax(MaxNameBytes), Players: r.U8(),
+			Token: r.StrMax(MaxTokenLen), Spectate: r.Bool()}
+		if h.Players > MaxPlayers {
 			return nil, ErrBadMessage
 		}
-		m = in
+		m = h
+	case TypeWelcome:
+		wl := Welcome{Slot: r.U8(), Token: r.StrMax(MaxTokenLen), InputDelay: r.U8(), TickRate: r.U8(), Players: r.U8()}
+		if wl.Players > MaxPlayers || (wl.Slot >= MaxPlayers && wl.Slot != Spectator) {
+			return nil, ErrBadMessage
+		}
+		m = wl
+	case TypeStart:
+		m = Start{Seed: r.U64(), Names: decodeNames(&r)}
+	case TypeInput:
+		m = Input{Tick: r.U32(), Seq: r.U32(), Data: r.BytesMax(MaxCommandBytes)}
 	case TypeBundle:
 		m = DecodeBundle(&r)
 	case TypeHash:
@@ -250,16 +308,15 @@ func Decode(b []byte) (Message, error) {
 	case TypeSnapshotRequest:
 		m = SnapshotRequest{Tick: r.U32()}
 	case TypeSnapshot:
-		s := Snapshot{Tick: r.U32(), Data: r.Bytes()}
-		if len(s.Data) > MaxSnapshotBytes {
-			return nil, ErrBadMessage
-		}
-		m = s
+		m = Snapshot{Tick: r.U32(), Data: r.BytesMax(MaxSnapshotBytes)}
 	case TypeDesyncReport:
 		d := DesyncReport{Tick: r.U32()}
 		n := r.U32()
+		if n > MaxDesyncLines {
+			return nil, ErrBadMessage
+		}
 		for i := uint32(0); i < n && r.Err == nil; i++ {
-			d.Lines = append(d.Lines, r.Str())
+			d.Lines = append(d.Lines, r.StrMax(MaxTextLen))
 		}
 		m = d
 	case TypeCatchup:
@@ -270,7 +327,7 @@ func Decode(b []byte) (Message, error) {
 		}
 		m = c
 	case TypeError:
-		m = Error{Text: r.Str()}
+		m = Error{Text: r.StrMax(MaxTextLen)}
 	default:
 		return nil, ErrBadMessage
 	}
