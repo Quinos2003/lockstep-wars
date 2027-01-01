@@ -19,6 +19,23 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, cls?: 
   return e;
 }
 
+// describeRoom summarises one room for its lobby row. players has one
+// entry per seat, "" for a seat nobody has taken yet.
+export function describeRoom(r: RoomInfo): { status: string; who: string; canJoin: boolean } {
+  const taken = (r.players ?? []).filter((p) => p !== "");
+  const status = r.started ? `in game, tick ${r.tick}` : `waiting ${taken.length}/${r.size}`;
+  let who = taken.join(", ") || "empty";
+  if (r.spectators) who += ` · ${r.spectators} watching`;
+  return { status, who, canJoin: !r.started && taken.length < r.size };
+}
+
+// staleNote says how old the shown list is once it is older than
+// staleAfterMs, else "".
+export function staleNote(lastGoodMs: number, nowMs: number, staleAfterMs = 10_000): string {
+  if (lastGoodMs === 0 || nowMs - lastGoodMs < staleAfterMs) return "";
+  return `room list not updated for ${Math.round((nowMs - lastGoodMs) / 1000)} s`;
+}
+
 export function gameURL(room: string, opts: { players?: number; name?: string; spectate?: boolean }): string {
   const q = new URLSearchParams({ room });
   if (opts.players) q.set("players", String(opts.players));
@@ -61,10 +78,9 @@ export function runLobby(root: HTMLElement): void {
     if (rooms.length === 0) rows.push(el("div", "no rooms yet: create one"));
     for (const r of rooms) {
       const row = el("div", undefined, "room");
-      const who = (r.players ?? []).join(", ") || "empty";
-      const status = r.started ? `in game, tick ${r.tick}` : `waiting ${(r.players ?? []).length}/${r.size}`;
-      row.append(el("b", r.id), el("span", ` · ${status} · ${who}` + (r.spectators ? ` · ${r.spectators} watching` : "")));
-      if (!r.started && (r.players ?? []).length < r.size) {
+      const d = describeRoom(r);
+      row.append(el("b", r.id), el("span", ` · ${d.status} · ${d.who}`));
+      if (d.canJoin) {
         const join = el("button", "Join");
         join.onclick = () => {
           localStorage.setItem("lsw-name", name.value);
@@ -80,31 +96,49 @@ export function runLobby(root: HTMLElement): void {
     list.replaceChildren(...rows);
   };
 
-  // The room list is opt-in on the relay (-rooms-api) and rate-limited
-  // across all callers, so a 404 means "no list here" and a 429 keeps the
-  // last list instead of reporting the relay as down.
+  // The room list is opt-in on the relay (-rooms-api): a 404 means "no
+  // list here". Polls are skipped while the tab is hidden and jittered so
+  // many tabs do not arrive together; if polls keep failing the last list
+  // stays up with a note saying how old it is.
   const message = (text: string): void => list.replaceChildren(el("h3", "Rooms"), el("div", text));
+  let lastGood = 0;
+  const failed = (text: string): void => {
+    const note = staleNote(lastGood, Date.now());
+    if (lastGood === 0) {
+      message(text);
+      return;
+    }
+    list.querySelector(".stale")?.remove();
+    if (note) list.append(el("div", note, "stale"));
+  };
   const refresh = async (): Promise<void> => {
     let res: Response;
     try {
       res = await fetch("/api/rooms");
     } catch {
-      message("relay unreachable");
+      failed("relay unreachable");
       return;
     }
-    if (res.status === 429) return;
     if (res.status === 404) {
-      message("this relay does not publish its room list: create a room, or enter the name of one you were given");
+      message("this relay does not publish its room list: enter a room name above to join or create it");
       return;
     }
     try {
       if (!res.ok) throw new Error(String(res.status));
       const rooms = (await res.json()) as RoomInfo[];
       render(Array.isArray(rooms) ? rooms : []);
+      lastGood = Date.now();
     } catch {
-      message("could not read the room list");
+      failed("could not read the room list");
     }
   };
-  void refresh();
-  setInterval(() => void refresh(), 2000);
+  const loop = (): void => {
+    const next = (): void => void setTimeout(loop, 2000 + Math.random() * 1000);
+    if (document.hidden) return next();
+    void refresh().finally(next);
+  };
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) void refresh();
+  });
+  loop();
 }
