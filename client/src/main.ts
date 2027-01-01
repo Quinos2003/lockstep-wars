@@ -4,12 +4,18 @@ import { COLORS, Renderer } from "./render";
 import { CommandJSON, MapView, StateView } from "./types";
 
 const params = new URLSearchParams(location.search);
+// URL parameters are user input: numbers are forced to integers in range,
+// since the bridge rejects anything else.
+const intParam = (name: string, def: number, lo: number, hi: number): number => {
+  const v = Math.floor(Number(params.get(name)));
+  return Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : def;
+};
 const join = {
   room: params.get("room") || "demo",
   name: params.get("name") || "player-" + Math.floor(Math.random() * 1000),
-  players: Math.max(2, Math.min(6, Number(params.get("players") || 2))),
+  players: intParam("players", 2, 2, 6),
   spectate: params.get("spectate") === "1",
-  desyncAt: Number(params.get("desync") || 0),
+  desyncAt: intParam("desync", 0, 0, 100000),
 };
 
 const $ = (id: string) => document.getElementById(id)!;
@@ -24,9 +30,15 @@ async function boot(): Promise<void> {
   const canvas = $("view") as HTMLCanvasElement;
   const renderer = new Renderer(canvas.getContext("2d")!);
   const net = new Net(join);
+  let notice = "";
+  let noticeUntil = 0;
   const input = new Input(canvas, (c: CommandJSON) => {
     const err = window.lsw.issue(JSON.stringify(c));
-    if (err) console.warn("command rejected:", err);
+    if (err) {
+      // Show it: the order did not go out, so the units will not move.
+      notice = "order not sent: " + err;
+      noticeUntil = performance.now() + 3000;
+    }
     net.flush();
   });
   net.onStatus = () => ($("net").dataset.status = net.status);
@@ -35,28 +47,46 @@ async function boot(): Promise<void> {
   let map: MapView | null = null;
   let lastHud = 0;
   let tickTimes: number[] = [];
+  let s: StateView | null = null;
+  let polledAt = 0;
 
-  const step = (budget: number): void => {
-    const ran = window.lsw.advance(budget);
-    if (ran > 0) {
+  // step runs buffered ticks for up to budgetMs. The bridge runs at most 50
+  // ticks per advance call, and WASM shares the main thread, so a long
+  // backlog (reconnect, late join) is fast-forwarded a slice per frame
+  // instead of freezing the tab. Returns the ticks run.
+  const step = (budgetMs: number): number => {
+    const start = performance.now();
+    let total = 0;
+    do {
+      const ran = window.lsw.advance(50);
+      if (ran === 0) break;
+      total += ran;
+    } while (performance.now() - start < budgetMs);
+    if (total > 0) {
       const now = performance.now();
-      for (let i = 0; i < Math.min(ran, 20); i++) tickTimes.push(now);
+      for (let i = 0; i < Math.min(total, 20); i++) tickTimes.push(now);
       tickTimes = tickTimes.filter((t) => now - t < 2000);
     }
     net.flush();
+    return total;
   };
 
   // Background tabs get no animation frames; keep executing ticks so the
   // hash reports keep flowing and the client never falls far behind.
   setInterval(() => {
-    if (document.hidden) step(100000);
+    if (document.hidden) step(50);
   }, 500);
 
   const frame = (): void => {
-    // Run every buffered tick. A big backlog (reconnect / late join) is
-    // fast-forwarded in chunks so the page stays responsive.
-    step(window.lsw.pending() > 50 ? 3000 : 50);
-    const s: StateView = JSON.parse(window.lsw.state());
+    const ran = step(8); // about half a 60 fps frame
+    // state() serialises every visible entity, so read it only when a tick
+    // ran (at most the tick rate) or every 250 ms for lobby and HUD
+    // changes; the renderer interpolates positions between ticks.
+    const now0 = performance.now();
+    if (!s || ran > 0 || now0 - polledAt > 250) {
+      s = JSON.parse(window.lsw.state()) as StateView;
+      polledAt = now0;
+    }
     if (s.token) net.saveToken(s.token);
     if (!map && s.phase === "playing") {
       const m = window.lsw.map();
@@ -86,7 +116,9 @@ async function boot(): Promise<void> {
     if (s.error) banner = "error: " + s.error;
     if (s.winner >= 0) banner = s.winner === s.slot ? "victory" : `${s.players?.[s.winner]?.name ?? "?"} wins`;
     else if (s.slot >= 0 && s.players && !s.players[s.slot]?.alive) banner = "defeated";
+    if (s.phase === "playing" && s.pending > 50) banner = `catching up: ${s.pending} ticks to go…`;
     if (input.buildMode) banner += " · placing Foundry (150 ore)";
+    if (performance.now() < noticeUntil) banner += " · " + notice;
     $("banner").textContent = banner;
 
     // Server-provided strings (player names, desync lines) only ever go
