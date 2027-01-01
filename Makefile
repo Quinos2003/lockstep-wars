@@ -14,9 +14,10 @@ test: vet test-wasm
 	go test -race ./...
 
 # The domain goldens and the scripted game hash must also hold in the
-# browser build: run the domain tests under GOOS=js GOARCH=wasm (needs node).
+# browser build: run the domain tests under GOOS=js GOARCH=wasm (needs node),
+# with the JS bridge's own test.
 test-wasm:
-	PATH="$$PATH:$(GOROOT)/lib/wasm:$(GOROOT)/misc/wasm" GOOS=js GOARCH=wasm go test ./internal/core/domain/...
+	PATH="$$PATH:$(GOROOT)/lib/wasm:$(GOROOT)/misc/wasm" GOOS=js GOARCH=wasm go test ./internal/core/domain/... ./internal/adapters/inbound/wasmjs/
 
 wasm:
 	mkdir -p client/dist
