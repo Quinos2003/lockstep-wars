@@ -36,7 +36,30 @@ var kindByName = map[string]sim.Kind{
 // ErrBadCommandJSON is returned for unknown command or unit kinds.
 var ErrBadCommandJSON = errors.New("wasmjs: bad command")
 
-// ParseCommand converts client JSON into a sim command.
+// ParseCommands converts client JSON into sim commands. A selection larger
+// than sim.MaxCmdUnits becomes one command per chunk of at most that many
+// units, so every selected unit gets the order.
+func ParseCommands(raw string) ([]sim.Command, error) {
+	c, err := ParseCommand(raw)
+	if err != nil {
+		return nil, err
+	}
+	if len(c.Units) <= sim.MaxCmdUnits {
+		return []sim.Command{c}, nil
+	}
+	var out []sim.Command
+	for units := c.Units; len(units) > 0; {
+		n := min(len(units), sim.MaxCmdUnits)
+		part := c
+		part.Units = units[:n]
+		out = append(out, part)
+		units = units[n:]
+	}
+	return out, nil
+}
+
+// ParseCommand converts client JSON into one sim command, keeping every
+// unit; the sim rejects more than MaxCmdUnits, so use ParseCommands.
 func ParseCommand(raw string) (sim.Command, error) {
 	var c CommandJSON
 	if err := json.Unmarshal([]byte(raw), &c); err != nil {
@@ -49,9 +72,6 @@ func ParseCommand(raw string) (sim.Command, error) {
 	b, ok := kindByName[c.Build]
 	if !ok {
 		return sim.Command{}, ErrBadCommandJSON
-	}
-	if len(c.Units) > sim.MaxCmdUnits {
-		c.Units = c.Units[:sim.MaxCmdUnits]
 	}
 	units := make([]sim.EntityID, len(c.Units))
 	for i, u := range c.Units {
@@ -82,7 +102,10 @@ type EntityView struct {
 	Amount   int32  `json:"amount"`
 }
 
-// PlayerView is one player's public state.
+// PlayerView is one player's public state. Ore is -1 for other players
+// when viewed by a player, matching what fog of war implies (the data is
+// still in the client's memory: lockstep hides nothing from a determined
+// player).
 type PlayerView struct {
 	Name  string `json:"name"`
 	Ore   int32  `json:"ore"`
@@ -145,18 +168,24 @@ func BuildState(s *session.Session) StateView {
 		return v
 	}
 	v.Tick = w.Tick
-	v.Hash = strconv.FormatUint(w.Hash(), 16)
+	if h := s.LastHash(); h != 0 {
+		v.Hash = strconv.FormatUint(h, 16) // computed once per tick, not per frame
+	}
 	v.Pending = s.Pending()
 	v.Winner = w.Winner()
 	names := s.Names()
+	me := viewer(s)
 	for i, p := range w.Players {
 		name := ""
 		if i < len(names) {
 			name = names[i]
 		}
-		v.Players = append(v.Players, PlayerView{Name: name, Ore: p.Ore, Alive: p.Alive})
+		ore := p.Ore
+		if me >= 0 && i != me {
+			ore = -1
+		}
+		v.Players = append(v.Players, PlayerView{Name: name, Ore: ore, Alive: p.Alive})
 	}
-	me := viewer(s)
 	for _, e := range w.Entities {
 		fog := w.Fog.At(me, sim.TileOf(e.Pos))
 		switch {
