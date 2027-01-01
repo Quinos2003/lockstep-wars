@@ -31,10 +31,7 @@ func Restore(state []byte) (*World, error) {
 	generateTerrain(w.Grid, &terrainRNG, players)
 	w.Entities = make([]*Entity, len(s.Entities))
 	for i := range s.Entities {
-		e := s.Entities[i]
-		if i > 0 && e.ID <= s.Entities[i-1].ID {
-			return nil, ErrBadSnapshot
-		}
+		e := s.Entities[i] // DecodeSnapshot already enforced ascending IDs
 		if e.ID >= w.NextID || (e.Owner != Neutral && int(e.Owner) >= players) || e.Kind == KindNone || e.Kind >= kindCount {
 			return nil, ErrBadSnapshot
 		}

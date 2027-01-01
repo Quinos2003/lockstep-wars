@@ -64,14 +64,38 @@ func TestRestoreRejectsStackedBuildings(t *testing.T) {
 	if base == nil {
 		t.Fatal("no building in a new world")
 	}
-	for i := 0; i < 256; i++ {
-		e := *base
-		e.ID = w.NextID
-		w.NextID++
-		w.Entities = append(w.Entities, &e)
+	add := func(n int) {
+		for i := 0; i < n; i++ {
+			e := *base
+			e.ID = w.NextID
+			w.NextID++
+			w.Entities = append(w.Entities, &e)
+		}
 	}
-	r, err := sim.Restore(w.EncodeState())
-	if err != sim.ErrBadSnapshot {
-		t.Fatalf("restore: %v, %v", r != nil, err)
+	add(254) // 255 footprints on the base's tiles: the counter's maximum
+	if _, err := sim.Restore(w.EncodeState()); err != nil {
+		t.Fatalf("255 stacked footprints rejected: %v", err)
+	}
+	add(1)
+	if _, err := sim.Restore(w.EncodeState()); err != sim.ErrBadSnapshot {
+		t.Fatalf("256 stacked footprints: err %v", err)
+	}
+}
+
+func TestRestoreRejectsInvalidEntities(t *testing.T) {
+	for name, spoil := range map[string]func(w *sim.World){
+		"id at NextID":  func(w *sim.World) { w.Entities[len(w.Entities)-1].ID = w.NextID },
+		"owner":         func(w *sim.World) { w.Entities[0].Owner = 2 },
+		"kind none":     func(w *sim.World) { w.Entities[0].Kind = sim.KindNone },
+		"kind too high": func(w *sim.World) { w.Entities[0].Kind = 200 },
+	} {
+		w := sim.New(1, 2)
+		spoil(w)
+		if _, err := sim.Restore(w.EncodeState()); err != sim.ErrBadSnapshot {
+			t.Errorf("%s: err %v", name, err)
+		}
+	}
+	if _, err := sim.Restore(sim.New(1, 2).EncodeState()); err != nil {
+		t.Fatalf("valid state rejected: %v", err)
 	}
 }
