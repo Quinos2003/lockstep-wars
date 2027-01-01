@@ -101,9 +101,13 @@ func TestDesyncDetectedAtFirstDivergingTick(t *testing.T) {
 	}
 }
 
-func TestProtocolAndSimAgreeOnMaxPlayers(t *testing.T) {
+func TestProtocolAndSimAgreeOnLimits(t *testing.T) {
 	if protocol.MaxPlayers != sim.MaxPlayers {
 		t.Fatalf("protocol.MaxPlayers %d, sim.MaxPlayers %d", protocol.MaxPlayers, sim.MaxPlayers)
+	}
+	biggest := sim.Command{Kind: sim.CmdMove, Units: make([]sim.EntityID, sim.MaxCmdUnits)}.Encode()
+	if len(biggest) != protocol.MaxCommandBytes {
+		t.Fatalf("largest command is %d bytes, protocol.MaxCommandBytes %d", len(biggest), protocol.MaxCommandBytes)
 	}
 }
 
