@@ -4,6 +4,20 @@
 // (two's complement, arithmetic right shift, truncating division), so the
 // result is identical on every platform, including WebAssembly. The sim must
 // never use floats; this type is what it uses instead.
+//
+// Range. Nothing here checks for overflow; callers keep values inside it.
+// Mul forms the raw product in int64 before shifting, so |a*b| must stay
+// below 2^31 (about 32768 squared). LenSq and DistSq square their inputs,
+// so world coordinates and distances must stay under about 32k, and Sqrt
+// takes inputs below 2^32 (raw below 2^48). Go wraps silently on overflow,
+// identically on every platform, so a breach desyncs nothing but produces
+// wrong physics: keep maps and speeds well inside these bounds.
+//
+// Rounding. Mul floors (toward negative infinity) while Div and DivInt
+// truncate (toward zero). The two differ by one raw unit for negative
+// results, so repeated negative Mul drifts down by up to 2^-16 per call.
+// That bias is deterministic and tiny; do not "fix" one side without the
+// other, since it changes every replay.
 package fixed
 
 // FracBits is the number of fractional bits.
