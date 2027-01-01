@@ -50,7 +50,8 @@ export interface ReplayEntry {
   modified: string;
 }
 
-export function runLobby(root: HTMLElement, openReplay: (data: Uint8Array, name: string) => void): void {
+// runLobby shows the lobby and returns a function that stops its polling.
+export function runLobby(root: HTMLElement, openReplay: (data: Uint8Array, name: string) => void): () => void {
   root.replaceChildren();
   const title = el("h2", "Lockstep Wars");
   const form = el("div", undefined, "panel");
@@ -176,13 +177,24 @@ export function runLobby(root: HTMLElement, openReplay: (data: Uint8Array, name:
       failed("could not read the room list");
     }
   };
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   const loop = (): void => {
-    const next = (): void => void setTimeout(loop, 2000 + Math.random() * 1000);
+    if (stopped) return;
+    const next = (): void => {
+      if (!stopped) timer = setTimeout(loop, 2000 + Math.random() * 1000);
+    };
     if (document.hidden) return next();
     void refresh().finally(next);
   };
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) void refresh();
-  });
+  const onVisible = (): void => {
+    if (!document.hidden && !stopped) void refresh();
+  };
+  document.addEventListener("visibilitychange", onVisible);
   loop();
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+    document.removeEventListener("visibilitychange", onVisible);
+  };
 }

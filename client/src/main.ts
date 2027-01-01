@@ -217,5 +217,8 @@ if (replayName) {
     .catch(fail);
 } else if (!params.get("room")) {
   document.body.classList.add("lobby");
-  runLobby($("lobby"), (data, name) => runReplay(data, name).catch(fail));
+  const stopLobby = runLobby($("lobby"), (data, name) => {
+    stopLobby();
+    runReplay(data, name).catch(fail);
+  });
 } else boot().catch(fail);
