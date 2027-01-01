@@ -91,3 +91,26 @@ func TestDoneRejectsOneTrailingByte(t *testing.T) {
 		t.Fatal("one trailing byte not reported")
 	}
 }
+
+func TestBytesMaxChecksPrefixFirst(t *testing.T) {
+	var w W
+	w.Bytes([]byte("abc"))
+	if r := (R{B: w.B}); string(r.BytesMax(3)) != "abc" || r.Done() != nil {
+		t.Fatal("at the limit rejected")
+	}
+	r := R{B: w.B}
+	if r.StrMax(2) != "" || r.Err != ErrTooLong {
+		t.Fatalf("over the limit: err %v", r.Err)
+	}
+	// A huge prefix with no body is refused as too long, not as short.
+	w = W{}
+	w.U32(1 << 30)
+	r = R{B: w.B}
+	if r.BytesMax(10) != nil || r.Err != ErrTooLong {
+		t.Fatalf("huge prefix: err %v", r.Err)
+	}
+	r = R{B: []byte{1}}
+	if r.BytesMax(10) != nil || r.Err != ErrShort {
+		t.Fatalf("short prefix: err %v", r.Err)
+	}
+}

@@ -14,6 +14,9 @@ var ErrShort = errors.New("codec: short buffer")
 // other values would give one state two encodings and two hashes.
 var ErrBadBool = errors.New("codec: bool byte not 0 or 1")
 
+// ErrTooLong is returned when a length prefix exceeds the caller's limit.
+var ErrTooLong = errors.New("codec: length over limit")
+
 // W appends values to a byte slice.
 type W struct{ B []byte }
 
@@ -128,6 +131,22 @@ func (r *R) Bytes() []byte {
 
 // Str reads a length-prefixed string.
 func (r *R) Str() string { return string(r.Bytes()) }
+
+// BytesMax is Bytes with a limit checked on the length prefix, before
+// anything is copied.
+func (r *R) BytesMax(max int) []byte {
+	if r.Err != nil {
+		return nil
+	}
+	if len(r.B) >= 4 && uint64(binary.LittleEndian.Uint32(r.B)) > uint64(max) {
+		r.Err = ErrTooLong
+		return nil
+	}
+	return r.Bytes()
+}
+
+// StrMax is Str with a byte limit checked on the length prefix.
+func (r *R) StrMax(max int) string { return string(r.BytesMax(max)) }
 
 // Done reports an error if bytes remain unread.
 func (r *R) Done() error {
