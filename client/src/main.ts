@@ -43,7 +43,7 @@ async function boot(): Promise<void> {
       noticeUntil = performance.now() + 3000;
       return;
     }
-    const err = window.lsw.issue(JSON.stringify(c));
+    const err = window.lsw.issue(c);
     if (err) {
       // Show it: the order did not go out, so the units will not move.
       notice = "order not sent: " + err;

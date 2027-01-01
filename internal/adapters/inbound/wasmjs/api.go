@@ -39,11 +39,15 @@ func (a *API) Join(room, name string, players int, token string, spectate bool, 
 	return nil
 }
 
-// Issue parses a JSON command and issues it, split into chunks of at most
-// sim.MaxCmdUnits units. It returns the first error, so the UI knows when
-// an order did not go out.
-func (a *API) Issue(raw string) error {
-	cmds, err := ParseCommands(raw)
+// Issue converts a client command and issues it, split into chunks of at
+// most sim.MaxCmdUnits units. A selection can hold at most sim.MaxUnits
+// units (one player's cap). It returns the first error, so the UI knows
+// when an order did not go out.
+func (a *API) Issue(c CommandArgs) error {
+	if len(c.Units) > sim.MaxUnits {
+		return ErrBadArgs
+	}
+	cmds, err := ToCommands(c)
 	if err != nil {
 		return err
 	}

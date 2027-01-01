@@ -160,6 +160,18 @@ func TestSingleOutlierIgnoredWithThreePlayers(t *testing.T) {
 	}
 }
 
+// A player who has just reconnected (no lag sample yet) still counts
+// toward the 3-player rule, so the single slow player stays ignored.
+func TestOutlierStillIgnoredWhileAPlayerReconnects(t *testing.T) {
+	r := newLagRoomN(t, relay.DefaultConfig(), 3)
+	r.run(200, 0, 0, 9)
+	r.run(39, 0, 0, 9) // the next Tick is a DelayEvery boundary
+	r.reconnect(0)
+	if r.run(1, silent, 0, 9); r.current() != 2 {
+		t.Fatalf("delay %d while player a had no sample yet; one slow player of three took over", r.current())
+	}
+}
+
 // A player who leaves stops counting: the delay falls back.
 func TestDisconnectedPlayerStopsHoldingDelay(t *testing.T) {
 	r := newLagRoom(t, relay.DefaultConfig())

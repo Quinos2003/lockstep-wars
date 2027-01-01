@@ -823,14 +823,20 @@ func (s *Service) adaptDelay(r *room) {
 	// Lag is self-reported (a client can send its hashes late on purpose,
 	// and a throttled background tab does so by accident), so with three
 	// or more players the single worst one is ignored and the room follows
-	// the second worst. With two there is no majority to trust.
+	// the second worst. With two there is no majority to trust. A connected
+	// player with no sample yet (just reconnected) counts as lag 0, so a
+	// reconnect does not hand the room back to its single worst player.
 	var first, second int32
-	n := 0
+	n, sampled := 0, false
 	for _, sl := range r.slots {
-		if sl == nil || !sl.connected || !sl.haveLag {
+		if sl == nil || !sl.connected {
 			continue
 		}
 		n++
+		if !sl.haveLag {
+			continue
+		}
+		sampled = true
 		switch {
 		case sl.lagQ > first:
 			first, second = sl.lagQ, first
@@ -838,7 +844,7 @@ func (s *Service) adaptDelay(r *room) {
 			second = sl.lagQ
 		}
 	}
-	if n == 0 {
+	if !sampled {
 		return
 	}
 	worst := first

@@ -23,6 +23,8 @@ wasm:
 	mkdir -p client/dist
 	GOOS=js GOARCH=wasm go build -trimpath -ldflags="-s -w" -o client/dist/sim.wasm ./cmd/wasm
 	cp "$(WASM_EXEC)" client/dist/wasm_exec.js
+	gzip -9 -k -f client/dist/sim.wasm
+	@ls -l client/dist/sim.wasm client/dist/sim.wasm.gz | awk '{print $$5, $$9}'
 
 client: wasm
 	cd client && npm ci --no-audit --no-fund && npm run build
