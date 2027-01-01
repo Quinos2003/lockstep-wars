@@ -63,14 +63,31 @@ type Config struct {
 	// after it. It is built by the relay, never taken from a client, so no
 	// player can plant a state. 0 disables.
 	CheckpointEvery uint32
+
+	// Adaptive input delay. Each player's lag is measured in ticks as the
+	// gap between the relay closing a tick and receiving that player's
+	// hash for it (one round trip plus a frame). Every DelayEvery ticks the
+	// room delay becomes the worst smoothed lag plus one tick of margin,
+	// clamped to [MinDelay, MaxDelay]; it moves at most one tick per
+	// update. With 3+ players the single worst lag is ignored. Clients only use it to pick target ticks, so changing it
+	// never affects determinism.
+	AdaptiveDelay bool
+	MinDelay      uint8
+	MaxDelay      uint8
+	DelayEvery    uint32
 }
+
+// maxLagSample ignores hashes this many ticks late or more: they come from
+// a client fast-forwarding through a catch-up, not from network latency.
+const maxLagSample = 30
 
 // DefaultConfig is used by cmd/relay.
 func DefaultConfig() Config {
 	return Config{InputDelay: 3, TickRate: sim.TickRate, MaxAhead: 50, HashWindow: 200, IdleTicks: 300,
 		MaxInputsPerTick: 16, MaxRooms: 256, MaxSpectators: 16, MaxMatchTicks: 2 * 60 * 60 * sim.TickRate,
 		MaxLogBytes: 16 << 20, SnapshotWait: 5 * sim.TickRate, LobbyTicks: 5 * 60 * sim.TickRate,
-		CheckpointEvery: 30 * sim.TickRate}
+		CheckpointEvery: 30 * sim.TickRate,
+		AdaptiveDelay:   true, MinDelay: 2, MaxDelay: 10, DelayEvery: 2 * sim.TickRate}
 }
 
 // Service is the relay. It is safe for concurrent use.
@@ -105,6 +122,9 @@ type slotState struct {
 	connected bool
 	nextSeq   uint32 // relay-assigned sequence, keeps per-player order stable
 	inputs    uint32 // inputs received since the last Tick
+	lagQ      int32  // smoothed lag in quarter ticks
+	haveLag   bool
+	lagFrom   uint32 // hashes for earlier ticks come from a catch-up, not latency
 	logBytes  int    // this player's share of the input log so far
 }
 
@@ -134,7 +154,8 @@ type room struct {
 	logBytes         int    // encoded size of the input log so far
 	playedTicks      int    // ticks closed while a player was connected
 
-	seal *sealer
+	seal  *sealer
+	delay uint8 // current input delay handed to clients
 }
 
 // sealEvery is how often, in ticks, the relay lets the sealer catch up in
@@ -465,7 +486,7 @@ func (s *Service) hello(p ports.Peer, h protocol.Hello) {
 		if size > sim.MaxPlayers {
 			size = sim.MaxPlayers
 		}
-		r = &room{id: h.Room, size: size, slots: make([]*slotState, size),
+		r = &room{id: h.Room, size: size, slots: make([]*slotState, size), delay: s.cfg.InputDelay,
 			pending: map[uint32][]protocol.BundleInput{},
 			hashes:  map[uint32][]hashEntry{}, snapshots: map[uint8][]byte{}}
 		s.rooms[h.Room] = r
@@ -480,6 +501,7 @@ func (s *Service) hello(p ports.Peer, h protocol.Hello) {
 				sl.peer.Close()
 			}
 			sl.peer, sl.connected = p, true
+			sl.lagFrom, sl.haveLag = r.nextTick, false
 			s.peers[p] = &member{room: r, slot: uint8(i)}
 			s.welcome(p, r, uint8(i), sl.token)
 			if r.started {
@@ -525,7 +547,7 @@ func (s *Service) hello(p ports.Peer, h protocol.Hello) {
 }
 
 func (s *Service) welcome(p ports.Peer, r *room, slot uint8, token string) {
-	send(p, protocol.Welcome{Slot: slot, Token: token, InputDelay: s.cfg.InputDelay,
+	send(p, protocol.Welcome{Slot: slot, Token: token, InputDelay: r.delay,
 		TickRate: s.cfg.TickRate, Players: uint8(r.size)})
 }
 
@@ -676,6 +698,7 @@ func (s *Service) Tick() {
 				z.background(s.log)
 			}()
 		}
+		s.adaptDelay(r)
 		if old := r.nextTick - 1; old >= s.cfg.HashWindow {
 			delete(r.hashes, old-s.cfg.HashWindow)
 		}
@@ -723,6 +746,9 @@ func (s *Service) hash(p ports.Peer, h protocol.Hash) {
 		if e.slot == m.slot {
 			return
 		}
+	}
+	if sl := r.slots[m.slot]; h.Tick >= sl.lagFrom {
+		sl.sampleLag(int32(r.nextTick - h.Tick - 1))
 	}
 	entries = append(entries, hashEntry{slot: m.slot, hash: h.Hash})
 	r.hashes[h.Tick] = entries
@@ -776,6 +802,70 @@ func (s *Service) report(r *room) {
 		s.log.Printf("room %s: desync tick %d: %s", r.id, r.desyncTick, l)
 	}
 	r.broadcast(rep)
+}
+
+func (sl *slotState) sampleLag(lag int32) {
+	if lag < 0 || lag >= maxLagSample {
+		return
+	}
+	if !sl.haveLag {
+		sl.lagQ, sl.haveLag = lag*4, true
+		return
+	}
+	sl.lagQ = (sl.lagQ*3 + lag*4) / 4
+}
+
+// adaptDelay recomputes the room's input delay from the players' lag.
+func (s *Service) adaptDelay(r *room) {
+	if !s.cfg.AdaptiveDelay || s.cfg.DelayEvery == 0 || r.nextTick%s.cfg.DelayEvery != 0 {
+		return
+	}
+	// Lag is self-reported (a client can send its hashes late on purpose,
+	// and a throttled background tab does so by accident), so with three
+	// or more players the single worst one is ignored and the room follows
+	// the second worst. With two there is no majority to trust.
+	var first, second int32
+	n := 0
+	for _, sl := range r.slots {
+		if sl == nil || !sl.connected || !sl.haveLag {
+			continue
+		}
+		n++
+		switch {
+		case sl.lagQ > first:
+			first, second = sl.lagQ, first
+		case sl.lagQ > second:
+			second = sl.lagQ
+		}
+	}
+	if n == 0 {
+		return
+	}
+	worst := first
+	if n >= 3 {
+		worst = second
+	}
+	want := (worst+3)/4 + 1
+	if want < int32(s.cfg.MinDelay) {
+		want = int32(s.cfg.MinDelay)
+	}
+	if want > int32(min(s.cfg.MaxDelay, protocol.MaxInputDelay)) {
+		want = int32(min(s.cfg.MaxDelay, protocol.MaxInputDelay))
+	}
+	cur := int32(r.delay)
+	// One tick per update either way: a burst of late hashes cannot jump
+	// the whole room to MaxDelay at once.
+	switch {
+	case want > cur:
+		want = cur + 1
+	case want < cur:
+		want = cur - 1
+	default:
+		return
+	}
+	r.delay = uint8(want)
+	s.log.Printf("room %s: input delay now %d ticks", r.id, want)
+	r.broadcast(protocol.Delay{Ticks: r.delay})
 }
 
 // diffSnapshots compares every reported snapshot against the lowest slot's.

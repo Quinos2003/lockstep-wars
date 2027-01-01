@@ -26,6 +26,7 @@ const (
 	TypeCatchup
 	TypeError
 	TypeCheckpoint
+	TypeDelay
 )
 
 // Spectator is the slot value given to observers.
@@ -63,6 +64,11 @@ const (
 	// or replay claiming more is refused, since each bundle costs a sim
 	// tick to play.
 	MaxMatchTicks = 3 * 3600 * 10
+	// MaxInputDelay bounds the input delay (ticks) in Welcome and Delay. A
+	// client adds it to the frontier for every command, and the relay drops
+	// inputs more than MaxAhead ticks out, so a larger delay only loses
+	// commands.
+	MaxInputDelay = 20
 )
 
 // Message is any protocol message.
@@ -147,6 +153,11 @@ type Checkpoint struct {
 	Data []byte
 }
 
+// Delay tells clients the input delay (ticks) to use for new commands.
+// It only changes how far ahead clients schedule; the relay still decides
+// which tick every input lands on, so it cannot affect determinism.
+type Delay struct{ Ticks uint8 }
+
 // Error is a fatal error from the relay.
 type Error struct{ Text string }
 
@@ -162,6 +173,7 @@ func (DesyncReport) Type() Type    { return TypeDesyncReport }
 func (Catchup) Type() Type         { return TypeCatchup }
 func (Error) Type() Type           { return TypeError }
 func (Checkpoint) Type() Type      { return TypeCheckpoint }
+func (Delay) Type() Type           { return TypeDelay }
 
 func (m Hello) encode(w *codec.W) {
 	w.Str(m.Room)
@@ -246,6 +258,8 @@ func (m Catchup) encode(w *codec.W) {
 
 func (m Error) encode(w *codec.W) { w.Str(m.Text) }
 
+func (m Delay) encode(w *codec.W) { w.U8(m.Ticks) }
+
 func (m Checkpoint) encode(w *codec.W) {
 	w.U32(m.Tick)
 	w.Bytes(m.Data)
@@ -314,7 +328,7 @@ func Decode(b []byte) (Message, error) {
 		m = h
 	case TypeWelcome:
 		wl := Welcome{Slot: r.U8(), Token: r.StrMax(MaxTokenLen), InputDelay: r.U8(), TickRate: r.U8(), Players: r.U8()}
-		if wl.Players > MaxPlayers || (wl.Slot >= MaxPlayers && wl.Slot != Spectator) {
+		if wl.Players > MaxPlayers || (wl.Slot >= MaxPlayers && wl.Slot != Spectator) || wl.InputDelay > MaxInputDelay {
 			return nil, ErrBadMessage
 		}
 		m = wl
@@ -352,6 +366,12 @@ func Decode(b []byte) (Message, error) {
 		m = c
 	case TypeError:
 		m = Error{Text: r.StrMax(MaxTextLen)}
+	case TypeDelay:
+		d := Delay{Ticks: r.U8()}
+		if d.Ticks > MaxInputDelay {
+			return nil, ErrBadMessage
+		}
+		m = d
 	case TypeCheckpoint:
 		m = Checkpoint{Tick: r.U32(), Data: r.BytesMax(MaxSnapshotBytes)}
 	default:
