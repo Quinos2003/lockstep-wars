@@ -189,3 +189,118 @@ func TestSeparationBucketsMatchAllPairs(t *testing.T) {
 		}
 	}
 }
+
+// A group sent just across a wall walks round it: arrival counts walking
+// distance, not only tiles as the crow flies.
+func TestGroupCrossesWallToGoal(t *testing.T) {
+	w := testWorld(1, 2)
+	for y := int32(0); y < w.Grid.H-1; y++ { // gap in the bottom row
+		w.Grid.Terrain[w.Grid.Idx(Tile{20, y})] = TerrainRock
+	}
+	var group []*Entity
+	for y := int32(4); y < 13; y++ {
+		group = append(group, addUnit(w, 0, KindWarden, Tile{17, y}))
+	}
+	step(w, 0, Command{Kind: CmdMove, Units: ids(group...), X: 22, Y: 6})
+	run(w, 600)
+	for _, u := range group {
+		if TileOf(u.Pos).X <= 20 {
+			t.Fatalf("unit %d stopped at %v, on the wrong side of the wall", u.ID, TileOf(u.Pos))
+		}
+		if u.Order != OrderIdle {
+			t.Fatalf("unit %d still %v after 600 ticks", u.ID, u.Order)
+		}
+	}
+}
+
+// Flow field costs equal the cost of the A* path from every start tile on
+// a rocky grid, and unreachable tiles agree too.
+func TestFlowCostMatchesAStar(t *testing.T) {
+	for seed := uint64(1); seed <= 5; seed++ {
+		g := newGrid(24, 24)
+		r := rng.New(seed)
+		for i := 0; i < 150; i++ {
+			g.Terrain[r.Intn(len(g.Terrain))] = TerrainRock
+		}
+		goal := Tile{12, 12}
+		g.Terrain[g.Idx(goal)] = TerrainGround
+		f := g.BuildFlowField(goal)
+		for i := 0; i < 80; i++ {
+			s := Tile{int32(r.Intn(24)), int32(r.Intn(24))}
+			if !g.Walkable(s) || s == goal {
+				continue
+			}
+			path := g.FindPath(s, goal, func(t Tile) bool { return t == goal })
+			reached := len(path) > 0 && g.TileAt(path[len(path)-1]) == goal
+			got := f.CostAt(g, s)
+			if !reached {
+				if got != unreachable {
+					t.Fatalf("seed %d start %v: A* cannot reach the goal, flow cost %d", seed, s, got)
+				}
+				continue
+			}
+			cost, prev := int32(0), s
+			for _, idx := range path {
+				n := g.TileAt(idx)
+				if n.X != prev.X && n.Y != prev.Y {
+					cost += costDiagonal
+				} else {
+					cost += costStraight
+				}
+				prev = n
+			}
+			if got != cost {
+				t.Fatalf("seed %d start %v: flow cost %d, A* path cost %d", seed, s, got, cost)
+			}
+		}
+	}
+}
+
+// A group whose goal sits in a sealed pocket cannot follow the field; each
+// unit falls back to its own A*, which walks as close as it can.
+func TestGroupFallsBackToAStarForSealedGoal(t *testing.T) {
+	w := testWorld(1, 2)
+	goal := Tile{20, 10}
+	for dy := int32(-1); dy <= 1; dy++ {
+		for dx := int32(-1); dx <= 1; dx++ {
+			if dx != 0 || dy != 0 {
+				w.Grid.Terrain[w.Grid.Idx(Tile{goal.X + dx, goal.Y + dy})] = TerrainRock
+			}
+		}
+	}
+	a := addUnit(w, 0, KindWarden, Tile{8, 10})
+	b := addUnit(w, 0, KindWarden, Tile{8, 11})
+	start := fixed.DistSq(a.Pos, TileCenter(goal))
+	step(w, 0, Command{Kind: CmdMove, Units: ids(a, b), X: goal.X, Y: goal.Y})
+	run(w, 5)
+	for _, u := range []*Entity{a, b} {
+		if u.Flow {
+			t.Fatalf("unit %d still following a field that cannot reach the goal", u.ID)
+		}
+	}
+	run(w, 300)
+	for _, u := range []*Entity{a, b} {
+		d := TileOf(u.Pos)
+		if fixed.DistSq(u.Pos, TileCenter(goal)) >= start || max32(abs32(d.X-goal.X), abs32(d.Y-goal.Y)) > 3 {
+			t.Fatalf("unit %d ended at %v, not next to the sealed goal", u.ID, d)
+		}
+	}
+}
+
+// Separation never pushes a unit onto rock.
+func TestSeparationDoesNotPushIntoRock(t *testing.T) {
+	w := testWorld(1, 2)
+	w.Grid.Terrain[w.Grid.Idx(Tile{9, 10})] = TerrainRock
+	// Two units stacked just inside the left edge of tile (10,10): the lower
+	// ID is pushed left, toward the rock.
+	pos := fixed.V(fixed.FromInt(10)+fixed.FromRatio(1, 20), fixed.FromInt(10)+fixed.Half)
+	a := w.add(&Entity{Owner: 0, Kind: KindDrone, HP: 40, Pos: pos})
+	b := w.add(&Entity{Owner: 0, Kind: KindDrone, HP: 40, Pos: pos})
+	w.separate()
+	if TileOf(a.Pos) != (Tile{10, 10}) || !w.Grid.Walkable(TileOf(a.Pos)) {
+		t.Fatalf("unit pushed onto %v", TileOf(a.Pos))
+	}
+	if b.Pos.X <= pos.X {
+		t.Fatal("the other unit was not pushed apart")
+	}
+}
