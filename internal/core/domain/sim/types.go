@@ -7,6 +7,11 @@ package sim
 
 import "github.com/Quinos2003/lockstep-wars/internal/core/domain/fixed"
 
+// RulesVersion identifies the sim's behaviour. Bump it whenever a change
+// makes the same inputs play out differently: replays record it and refuse
+// to play under other rules.
+const RulesVersion uint16 = 1
+
 // TickRate is the number of sim ticks per second.
 const TickRate = 10
 
@@ -138,6 +143,10 @@ const (
 	MaxQueue      = 5
 	RepathTicks   = 10
 	OreSearchDist = 12
+	// MaxUnits caps one player's units, counting those queued. It bounds
+	// per-tick cost and keeps a full six-player state snapshot well under
+	// the protocol's snapshot limit.
+	MaxUnits = 250
 )
 
 // Entity is everything the sim knows about one object. All fields are

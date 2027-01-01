@@ -558,3 +558,41 @@ func TestSpawnSearchesOuterRings(t *testing.T) {
 		t.Fatalf("spawned inside the blocked rings at %v", got)
 	}
 }
+
+func TestPopulationCap(t *testing.T) {
+	w := testWorld(1, 2)
+	w.Players[0].Ore = 100000
+	for i := 0; i < MaxUnits-2; i++ {
+		addUnit(w, 0, KindDrone, Tile{10 + int32(i%10), 10 + int32(i/10)})
+	}
+	var in []Input
+	for i := 0; i < 4; i++ {
+		in = append(in, cmd(0, uint32(i), Command{Kind: CmdTrain, Units: []EntityID{1}, Build: KindDrone}))
+	}
+	w.Step(in)
+	if q := len(w.Entity(1).Queue); q != 2 {
+		t.Fatalf("queued %d with room for 2", q)
+	}
+	if w.population(0) != MaxUnits || w.population(1) != 0 {
+		t.Fatalf("population %d/%d", w.population(0), w.population(1))
+	}
+}
+
+// At the cap, six players whose every unit is walking a 96-tile route (twice
+// the map width; open-map routes are at most about 48) still encode under
+// the protocol's 1 MiB snapshot limit.
+func TestFullPopulationSnapshotSize(t *testing.T) {
+	w := New(1, MaxPlayers)
+	for p := PlayerID(0); p < MaxPlayers; p++ {
+		for countKind(w, p, KindDrone) < MaxUnits {
+			u := addUnit(w, p, KindDrone, Tile{24, 24})
+			u.Path = make([]int32, 2*MapSize) // a path across the whole map
+		}
+	}
+	const snapshotLimit = 1 << 20 // protocol.MaxSnapshotBytes
+	if n := len(w.EncodeState()); n > snapshotLimit {
+		t.Fatalf("full population encodes to %d bytes", n)
+	} else {
+		t.Logf("full population snapshot: %d KB", n/1024)
+	}
+}
