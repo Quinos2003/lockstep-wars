@@ -18,8 +18,13 @@ const stateVersion = 1
 // snapshot is exactly these bytes, so whatever differs in the hash shows up
 // in the diff.
 func (w *World) EncodeState() []byte {
-	var c codec.W
-	c.B = make([]byte, 0, 64+len(w.Entities)*72)
+	return w.AppendState(make([]byte, 0, 64+len(w.Entities)*96))
+}
+
+// AppendState appends the canonical state to b and returns it, so a caller
+// encoding every tick can reuse one buffer.
+func (w *World) AppendState(b []byte) []byte {
+	c := codec.W{B: b}
 	c.U8(stateVersion)
 	c.U64(w.Seed)
 	c.U32(w.Tick)
