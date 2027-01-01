@@ -400,6 +400,9 @@ func TestAPIReplayMode(t *testing.T) {
 		t.Fatalf("seek ended at %d", a.RP.Tick())
 	}
 	v := BuildReplayState(a.RP, 1)
+	if v.Hash != "" {
+		t.Fatal("replay view hashes the world on every state() call")
+	}
 	if v.Phase != "replay" || v.ViewAs != 1 || v.Replay == nil || v.Replay.Length != 700 || v.Tick != 650 {
 		t.Fatalf("replay state %+v", v)
 	}

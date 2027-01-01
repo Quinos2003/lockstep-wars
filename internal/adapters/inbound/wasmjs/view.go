@@ -265,7 +265,7 @@ func BuildReplayState(p *replay.Player, viewAs int) StateView {
 		viewAs = -1
 	}
 	v := StateView{Phase: "replay", Slot: -1, Winner: -1, RoomSize: len(w.Players), ViewAs: viewAs,
-		Replay: &ReplayView{Length: p.Len()}, Hash: strconv.FormatUint(w.Hash(), 16)}
+		Replay: &ReplayView{Length: p.Len()}} // no Hash: state() runs every frame and the viewer does not show it
 	fillWorld(&v, w, p.Replay().Names, -1)
 	return v
 }
