@@ -22,6 +22,10 @@ type Player struct {
 type keyframe struct {
 	tick uint32 // world.Tick of the saved state
 	data []byte
+	// fog is a copy of Fog.Vis at that tick. sim.Restore rebuilds only
+	// current vision, not what was explored earlier, so without it the same
+	// tick would look different after a backwards seek.
+	fog [][]uint8
 }
 
 // NewPlayer starts a replay at tick 0.
@@ -68,7 +72,11 @@ func (p *Player) saveKeyframe() {
 	if n := len(p.keyframes); n > 0 && p.keyframes[n-1].tick >= p.w.Tick {
 		return
 	}
-	p.keyframes = append(p.keyframes, keyframe{tick: p.w.Tick, data: p.w.EncodeState()})
+	fog := make([][]uint8, len(p.w.Fog.Vis))
+	for i, v := range p.w.Fog.Vis {
+		fog[i] = append([]uint8(nil), v...)
+	}
+	p.keyframes = append(p.keyframes, keyframe{tick: p.w.Tick, data: p.w.EncodeState(), fog: fog})
 }
 
 // Seek moves to tick t (clamped to the replay), restoring the closest
@@ -90,7 +98,10 @@ func (p *Player) SeekToward(t, max int) int {
 		p.reset()
 		for i := len(p.keyframes) - 1; i >= 0; i-- {
 			if int(p.keyframes[i].tick) <= t {
-				if w, err := sim.Restore(p.keyframes[i].data); err == nil {
+				if w, err := sim.Restore(p.keyframes[i].data); err == nil && len(w.Fog.Vis) == len(p.keyframes[i].fog) {
+					for j, v := range p.keyframes[i].fog {
+						copy(w.Fog.Vis[j], v)
+					}
 					p.w = w
 				}
 				break

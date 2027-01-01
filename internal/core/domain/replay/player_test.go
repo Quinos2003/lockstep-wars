@@ -88,3 +88,22 @@ func TestLongReplaySpacesKeyframes(t *testing.T) {
 		}
 	}
 }
+
+// The same tick must look the same however it was reached: a backwards
+// seek restores the explored history saved with the keyframe.
+func TestSeekBackKeepsExploredFog(t *testing.T) {
+	r, _ := record(9, 2, 1000)
+	straight := NewPlayer(r)
+	straight.Step(640)
+	sought := NewPlayer(r)
+	sought.Step(950)
+	sought.Seek(640)
+	for p := range straight.World().Fog.Vis {
+		a, b := straight.World().Fog.Vis[p], sought.World().Fog.Vis[p]
+		for i := range a {
+			if a[i] != b[i] {
+				t.Fatalf("player %d tile %d: fog %d straight, %d after seeking back", p, i, a[i], b[i])
+			}
+		}
+	}
+}
