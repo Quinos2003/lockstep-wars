@@ -3,6 +3,7 @@ package sim
 import (
 	"testing"
 
+	"github.com/Quinos2003/lockstep-wars/internal/core/domain/fixed"
 	"github.com/Quinos2003/lockstep-wars/internal/core/domain/rng"
 )
 
@@ -142,5 +143,20 @@ func TestMarkPanicsOutsideCountRange(t *testing.T) {
 	g.mark(Tile{2, 2}, 1, -255)
 	if !g.Walkable(Tile{2, 2}) {
 		t.Fatal("fully unmarked tile still blocked")
+	}
+}
+
+// Unit and building positions start from these centres, so a wrong one
+// shifts every spawn.
+func TestCentres(t *testing.T) {
+	h := fixed.Half
+	if got := TileCenter(Tile{3, 4}); got != fixed.V(fixed.FromInt(3)+h, fixed.FromInt(4)+h) {
+		t.Fatalf("TileCenter(3,4) = %v", got)
+	}
+	if got := footprintCenter(Tile{2, 2}, 3); got != fixed.V(fixed.FromRatio(7, 2), fixed.FromRatio(7, 2)) {
+		t.Fatalf("footprintCenter(2,2,3) = %v", got)
+	}
+	if got := footprintCenter(Tile{2, 2}, 2); got != fixed.V(fixed.FromInt(3), fixed.FromInt(3)) {
+		t.Fatalf("footprintCenter(2,2,2) = %v", got)
 	}
 }
