@@ -139,7 +139,7 @@ func (r *R) BytesMax(max int) []byte {
 	if r.Err != nil {
 		return nil
 	}
-	if len(r.B) >= 4 && uint64(binary.LittleEndian.Uint32(r.B)) > uint64(max) {
+	if b := r.B; len(b) >= 4 && uint64(uint32(b[0])|uint32(b[1])<<8|uint32(b[2])<<16|uint32(b[3])<<24) > uint64(max) {
 		r.Err = ErrTooLong
 		return nil
 	}
