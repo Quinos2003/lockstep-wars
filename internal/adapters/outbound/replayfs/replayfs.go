@@ -1,15 +1,31 @@
-// Package replayfs stores replay files in a directory.
+// Package replayfs stores replay files in a directory, keeping the
+// directory under a size and file-count budget by deleting the oldest.
 package replayfs
 
 import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
 )
 
-// Store writes replays under Dir.
-type Store struct{ Dir string }
+// Defaults for the retention budget.
+const (
+	DefaultMaxFiles = 1000
+	DefaultMaxBytes = 1 << 30
+)
+
+// Store writes replays under Dir. After each save it deletes the oldest
+// replays until at most MaxFiles files and MaxBytes bytes remain.
+type Store struct {
+	Dir      string
+	MaxFiles int   // 0 = DefaultMaxFiles
+	MaxBytes int64 // 0 = DefaultMaxBytes
+
+	mu sync.Mutex
+}
 
 // New creates the directory if needed.
 func New(dir string) (*Store, error) {
@@ -19,26 +35,100 @@ func New(dir string) (*Store, error) {
 	return &Store{Dir: dir}, nil
 }
 
-// Save writes data atomically: temp file then rename.
+// Save writes data durably and atomically: a synced temp file, a rename,
+// then a synced directory, so a crash leaves either the old state or the
+// whole new file, never an empty one.
 func (s *Store) Save(name string, data []byte) error {
 	clean := sanitize(name)
 	if clean == "" {
 		return fmt.Errorf("replayfs: bad name %q", name)
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	tmp, err := os.CreateTemp(s.Dir, ".tmp-*")
 	if err != nil {
 		return err
 	}
-	if _, err := tmp.Write(data); err != nil {
+	fail := func(err error) error {
 		tmp.Close()
 		os.Remove(tmp.Name())
 		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		return fail(err)
+	}
+	if err := tmp.Sync(); err != nil {
+		return fail(err)
 	}
 	if err := tmp.Close(); err != nil {
 		os.Remove(tmp.Name())
 		return err
 	}
-	return os.Rename(tmp.Name(), filepath.Join(s.Dir, clean))
+	if err := os.Rename(tmp.Name(), filepath.Join(s.Dir, clean)); err != nil {
+		os.Remove(tmp.Name())
+		return err
+	}
+	if err := syncDir(s.Dir); err != nil {
+		return err
+	}
+	return s.prune()
+}
+
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}
+
+// prune deletes the oldest replays, by modification time then name, until
+// the directory is within budget. The caller holds s.mu.
+func (s *Store) prune() error {
+	maxFiles, maxBytes := s.MaxFiles, s.MaxBytes
+	if maxFiles <= 0 {
+		maxFiles = DefaultMaxFiles
+	}
+	if maxBytes <= 0 {
+		maxBytes = DefaultMaxBytes
+	}
+	entries, err := os.ReadDir(s.Dir)
+	if err != nil {
+		return err
+	}
+	type file struct {
+		name  string
+		size  int64
+		mtime int64
+	}
+	var files []file
+	var total int64
+	for _, e := range entries {
+		if !e.Type().IsRegular() || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		files = append(files, file{e.Name(), info.Size(), info.ModTime().UnixNano()})
+		total += info.Size()
+	}
+	sort.Slice(files, func(i, j int) bool {
+		if files[i].mtime != files[j].mtime {
+			return files[i].mtime < files[j].mtime
+		}
+		return files[i].name < files[j].name
+	})
+	for len(files) > 0 && (len(files) > maxFiles || total > maxBytes) {
+		if err := os.Remove(filepath.Join(s.Dir, files[0].name)); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		total -= files[0].size
+		files = files[1:]
+	}
+	return nil
 }
 
 // sanitize keeps names inside Dir: letters, digits, '-', '_' and '.'.
