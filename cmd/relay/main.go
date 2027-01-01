@@ -21,6 +21,7 @@ import (
 	"github.com/Quinos2003/lockstep-wars/internal/adapters/inbound/ws"
 	"github.com/Quinos2003/lockstep-wars/internal/adapters/outbound/entropy"
 	"github.com/Quinos2003/lockstep-wars/internal/adapters/outbound/replayfs"
+	"github.com/Quinos2003/lockstep-wars/internal/core/domain/protocol"
 	"github.com/Quinos2003/lockstep-wars/internal/core/service/relay"
 )
 
@@ -48,7 +49,7 @@ func main() {
 		logger.Fatalf("replay dir: %v", err)
 	}
 	cfg := relay.DefaultConfig()
-	cfg.InputDelay = uint8(min(max(*delay, 1), 20))
+	cfg.InputDelay = uint8(min(max(*delay, 1), protocol.MaxInputDelay))
 	cfg.MaxRooms = *maxRooms
 	svc := relay.New(cfg, store, logger, entropy.Crypto{})
 

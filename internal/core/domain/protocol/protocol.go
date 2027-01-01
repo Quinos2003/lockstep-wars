@@ -64,6 +64,11 @@ const (
 	// or replay claiming more is refused, since each bundle costs a sim
 	// tick to play.
 	MaxMatchTicks = 3 * 3600 * 10
+	// MaxInputDelay bounds the input delay (ticks) in Welcome and Delay. A
+	// client adds it to the frontier for every command, and the relay drops
+	// inputs more than MaxAhead ticks out, so a larger delay only loses
+	// commands.
+	MaxInputDelay = 20
 )
 
 // Message is any protocol message.
@@ -323,7 +328,7 @@ func Decode(b []byte) (Message, error) {
 		m = h
 	case TypeWelcome:
 		wl := Welcome{Slot: r.U8(), Token: r.StrMax(MaxTokenLen), InputDelay: r.U8(), TickRate: r.U8(), Players: r.U8()}
-		if wl.Players > MaxPlayers || (wl.Slot >= MaxPlayers && wl.Slot != Spectator) {
+		if wl.Players > MaxPlayers || (wl.Slot >= MaxPlayers && wl.Slot != Spectator) || wl.InputDelay > MaxInputDelay {
 			return nil, ErrBadMessage
 		}
 		m = wl
@@ -362,7 +367,11 @@ func Decode(b []byte) (Message, error) {
 	case TypeError:
 		m = Error{Text: r.StrMax(MaxTextLen)}
 	case TypeDelay:
-		m = Delay{Ticks: r.U8()}
+		d := Delay{Ticks: r.U8()}
+		if d.Ticks > MaxInputDelay {
+			return nil, ErrBadMessage
+		}
+		m = d
 	case TypeCheckpoint:
 		m = Checkpoint{Tick: r.U32(), Data: r.BytesMax(MaxSnapshotBytes)}
 	default:

@@ -27,6 +27,7 @@ func TestGoldenFrames(t *testing.T) {
 		{Catchup{Bundles: []Bundle{b, {Tick: 10}}}, "0a0200000009000000020001020000000200000003040000000000000000000a0000000000"},
 		{Error{Text: "nope"}, "0b040000006e6f7065"},
 		{Checkpoint{Tick: 299, Data: []byte{1, 2, 3}}, "0c2b01000003000000010203"},
+		{Delay{Ticks: 7}, "0d07"},
 	}
 	for _, c := range cases {
 		if got := hex.EncodeToString(Encode(c.m)); got != c.hex {
@@ -80,6 +81,10 @@ func TestDecodeEnforcesLimits(t *testing.T) {
 		{"desync lines over", DesyncReport{Lines: lines(MaxDesyncLines + 1)}, false},
 		{"desync line over", DesyncReport{Lines: []string{long(MaxTextLen + 1)}}, false},
 		{"error text over", Error{Text: long(MaxTextLen + 1)}, false},
+		{"welcome delay at limit", Welcome{InputDelay: MaxInputDelay}, true},
+		{"welcome delay over", Welcome{InputDelay: MaxInputDelay + 1}, false},
+		{"delay at limit", Delay{Ticks: MaxInputDelay}, true},
+		{"delay over", Delay{Ticks: MaxInputDelay + 1}, false},
 	}
 	for _, c := range cases {
 		if _, err := Decode(Encode(c.m)); (err == nil) != c.ok {
@@ -140,8 +145,8 @@ func TestHourLongCatchup(t *testing.T) {
 // files; changing one must be deliberate, so the numbers are pinned here.
 func TestLimitValues(t *testing.T) {
 	got := []int{MaxCommandBytes, MaxNameLen, MaxNameBytes, MaxTokenLen, MaxTextLen, MaxDesyncLines,
-		MaxPlayers, MaxInputsPerPlayerPerTick, MaxBundleInputs, MaxSnapshotBytes, MaxFrameBytes, MaxMatchTicks}
-	want := []int{272, 32, 128, 64, 1024, 256, 6, 8, 48, 1 << 20, 1<<20 + 1024, 108000}
+		MaxPlayers, MaxInputsPerPlayerPerTick, MaxBundleInputs, MaxSnapshotBytes, MaxFrameBytes, MaxMatchTicks, MaxInputDelay}
+	want := []int{272, 32, 128, 64, 1024, 256, 6, 8, 48, 1 << 20, 1<<20 + 1024, 108000, 20}
 	for i := range want {
 		if got[i] != want[i] {
 			t.Errorf("limit %d is %d, pinned at %d", i, got[i], want[i])
