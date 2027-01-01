@@ -309,6 +309,9 @@ func (w *World) apply(p PlayerID, c Command) {
 		if b == nil || b.IsUnit() || !b.Complete() || len(b.Queue) >= MaxQueue || !canTrain(b.Kind, c.Build) {
 			return
 		}
+		if w.population(p) >= MaxUnits {
+			return
+		}
 		cost := StatsOf(c.Build).Cost
 		if w.Players[p].Ore < cost {
 			return
@@ -322,6 +325,22 @@ func (w *World) apply(p PlayerID, c Command) {
 			}
 		}
 	}
+}
+
+// population counts a player's live units plus units queued for training.
+func (w *World) population(p PlayerID) int {
+	n := 0
+	for _, e := range w.Entities {
+		if e.Owner != p || e.HP <= 0 {
+			continue
+		}
+		if e.IsUnit() {
+			n++
+		} else {
+			n += len(e.Queue)
+		}
+	}
+	return n
 }
 
 // canTrain uses Stats.CanTrain so the KindNone padding in Trains is never
