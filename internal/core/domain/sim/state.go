@@ -71,10 +71,10 @@ func encodeEntity(c *codec.W, e *Entity) {
 	c.I32(e.Amount)
 }
 
-// minEntityBytes is a lower bound on one encoded entity (all fixed-size
-// fields, empty path and queue). The decoder uses it to refuse entity
+// minEntityBytes is the size of one encoded entity with an empty path and
+// queue, the smallest an entity can be. The decoder uses it to refuse entity
 // counts the input could not possibly hold before allocating.
-const minEntityBytes = 78
+const minEntityBytes = 82
 
 // Hash returns the FNV-1a 64 hash of the canonical state.
 func (w *World) Hash() uint64 { return HashBytes(w.EncodeState()) }
@@ -125,6 +125,11 @@ func DecodeSnapshot(b []byte) (Snapshot, error) {
 	for i := uint32(0); i < ne && r.Err == nil; i++ {
 		var e Entity
 		e.ID = EntityID(r.U32())
+		// EncodeState writes IDs strictly ascending and Diff merges on that
+		// order, so anything else is not a snapshot we produced.
+		if i > 0 && e.ID <= s.Entities[i-1].ID {
+			return Snapshot{}, ErrBadSnapshot
+		}
 		e.Owner = PlayerID(r.U8())
 		e.Kind = Kind(r.U8())
 		e.Pos.X = fixed.F(r.I64())
@@ -214,6 +219,9 @@ func Diff(a, b Snapshot, nameA, nameB string) []string {
 			out = append(out, what+": "+nameA+"="+x+" "+nameB+"="+y)
 		}
 	}
+	// The encoding version is not compared: DecodeSnapshot only accepts
+	// stateVersion, so two decoded snapshots always share it.
+	cmp("seed", strconv.FormatUint(a.Seed, 10), strconv.FormatUint(b.Seed, 10))
 	cmp("tick", itoa(int64(a.Tick)), itoa(int64(b.Tick)))
 	cmp("rng", strconv.FormatUint(a.RNG, 16), strconv.FormatUint(b.RNG, 16))
 	cmp("nextID", itoa(int64(a.NextID)), itoa(int64(b.NextID)))
