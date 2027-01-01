@@ -123,11 +123,11 @@ func TestRoomAndSpectatorCaps(t *testing.T) {
 
 func TestMatchLengthIsBounded(t *testing.T) {
 	cfg := relay.DefaultConfig()
-	cfg.MaxMatchTicks = 30
+	cfg.MaxMatchTicks = 150
 	h := newHarnessWith(t, cfg)
 	a := h.join("len", "a", 2, "", false, session.Options{})
 	h.join("len", "b", 2, "", false, session.Options{})
-	h.steps(40)
+	h.steps(160)
 	if a.s.Err() != "match length limit reached" {
 		t.Fatalf("err %q", a.s.Err())
 	}

@@ -374,7 +374,7 @@ func TestRoomClosesAndSavesReplayWhenEveryoneLeaves(t *testing.T) {
 	h := newHarness(t)
 	a := h.join("bye", "a", 2, "", false, session.Options{})
 	b := h.join("bye", "b", 2, "", false, session.Options{})
-	h.steps(20)
+	h.steps(150) // past the shortest match worth a replay
 	h.disconnect(a)
 	h.disconnect(b)
 	h.steps(int(relay.DefaultConfig().IdleTicks) + 1)
