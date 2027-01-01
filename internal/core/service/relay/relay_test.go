@@ -262,7 +262,7 @@ func TestDesyncIsDetectedAndReported(t *testing.T) {
 	const at = 60
 	h := newHarness(t)
 	a := h.join("d", "a", 2, "", false, session.Options{})
-	b := h.join("d", "b", 2, "", false, session.Options{InjectDesyncAt: at})
+	b := h.join("d", "b", 2, "", false, session.Options{DebugCorruptAtTick: at})
 	h.steps(at + 10)
 	for _, c := range []*client{a, b} {
 		rep := c.s.Desync()
@@ -356,6 +356,12 @@ func TestRelayReplayMatchesLiveGame(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if tick, err := r.Verify(); err != nil {
+			t.Fatalf("sealed replay fails its own checkpoints at tick %d: %v", tick, err)
+		}
+		if len(r.Checkpoints) != len(r.Bundles)/replay.CheckpointEvery {
+			t.Fatalf("%d checkpoints for %d ticks", len(r.Checkpoints), len(r.Bundles))
+		}
 		r.Play(func(w *sim.World) {
 			if want, ok := a.hashes[w.Tick-1]; ok && want != w.Hash() {
 				t.Fatalf("replay diverged at tick %d", w.Tick-1)
@@ -375,6 +381,7 @@ func TestRoomClosesAndSavesReplayWhenEveryoneLeaves(t *testing.T) {
 	if len(h.relay.Rooms()) != 0 {
 		t.Fatal("room still open")
 	}
+	h.relay.WaitForSaves()
 	if len(h.store.files) != 1 {
 		t.Fatal("replay not saved")
 	}

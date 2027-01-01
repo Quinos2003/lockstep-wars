@@ -131,6 +131,7 @@ func TestMatchLengthIsBounded(t *testing.T) {
 	if a.s.Err() != "match length limit reached" {
 		t.Fatalf("err %q", a.s.Err())
 	}
+	h.relay.WaitForSaves()
 	if len(h.relay.Rooms()) != 0 || len(h.store.files) != 1 {
 		t.Fatal("room should close and save its replay")
 	}
