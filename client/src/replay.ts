@@ -30,6 +30,9 @@ export async function runReplay(data: Uint8Array, label: string): Promise<void> 
   let carry = 0;
   let last = performance.now();
   let dragging = false;
+  // A seek is spread over frames: replaySeek simulates a bounded number of
+  // ticks per call and returns how many are left.
+  let seekTarget: number | null = null;
   const first: StateView = JSON.parse(window.lsw.state());
   const length = first.replay?.length ?? 0;
   seek.max = String(length);
@@ -44,7 +47,7 @@ export async function runReplay(data: Uint8Array, label: string): Promise<void> 
     return o;
   });
   viewSel.replaceChildren(all, ...opts);
-  viewSel.onchange = () => window.lsw.viewAs(Number(viewSel.value));
+  viewSel.onchange = () => void window.lsw.viewAs(Number(viewSel.value));
 
   play.onclick = () => {
     playing = !playing;
@@ -52,14 +55,14 @@ export async function runReplay(data: Uint8Array, label: string): Promise<void> 
   };
   seek.oninput = () => {
     dragging = true;
-    window.lsw.replaySeek(Number(seek.value));
+    seekTarget = Number(seek.value);
   };
   seek.onchange = () => (dragging = false);
   window.addEventListener("keydown", (e) => {
     if (e.key === " ") {
       e.preventDefault();
       play.click();
-    } else if (e.key >= "0" && e.key <= "6") {
+    } else if (e.key.length === 1 && e.key >= "0" && e.key <= "6") {
       window.lsw.viewAs(Number(e.key) - 1);
       viewSel.value = String(Number(e.key) - 1);
     }
@@ -73,7 +76,9 @@ export async function runReplay(data: Uint8Array, label: string): Promise<void> 
   const frame = (now: number): void => {
     const dt = Math.min(250, now - last);
     last = now;
-    if (playing && !dragging) {
+    if (seekTarget !== null) {
+      if (window.lsw.replaySeek(seekTarget) === 0 && !dragging) seekTarget = null;
+    } else if (playing && !dragging) {
       carry += (dt / 100) * Number(speed.value);
       const whole = Math.floor(carry);
       carry -= whole;
@@ -84,7 +89,7 @@ export async function runReplay(data: Uint8Array, label: string): Promise<void> 
     }
     const s: StateView = JSON.parse(window.lsw.state());
     renderer.draw(s, window.lsw.fog(), map.w, new Set(), null, null);
-    if (!dragging) seek.value = String(s.tick);
+    if (!dragging && seekTarget === null) seek.value = String(s.tick);
     if (document.activeElement !== viewSel && viewSel.value !== String(s.viewAs)) viewSel.value = String(s.viewAs);
     pos.textContent = `tick ${s.tick} / ${length} · ${fmt(s.tick)} / ${fmt(length)}`;
     let banner = `replay ${label}`;
