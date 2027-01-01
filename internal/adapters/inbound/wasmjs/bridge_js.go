@@ -39,9 +39,9 @@ func Install() *Bridge {
 		api.Set(name, fn)
 	}
 
-	// join(room, name, players, token, spectate, injectDesyncAt)
+	// join(room, name, players, token, spectate, debugCorruptAtTick)
 	reg("join", func(a []js.Value) any {
-		b.s = session.New(session.Options{InjectDesyncAt: uint32(a[5].Int())})
+		b.s = session.New(session.Options{DebugCorruptAtTick: uint32(a[5].Int())})
 		b.s.Join(a[0].String(), a[1].String(), uint8(a[2].Int()), a[3].String(), a[4].Bool())
 		return nil
 	})
@@ -71,7 +71,9 @@ func Install() *Bridge {
 		if err != nil {
 			return err.Error()
 		}
-		b.s.Issue(c)
+		if err := b.s.Issue(c); err != nil {
+			return err.Error() // the UI must not show a command that was dropped
+		}
 		return ""
 	})
 	reg("state", func([]js.Value) any { return toJSON(BuildState(b.s)) })
