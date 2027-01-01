@@ -1,5 +1,6 @@
 import { Input } from "./input";
 import { Net } from "./net";
+import { Pacer, runFor } from "./pace";
 import { COLORS, Renderer } from "./render";
 import { CommandJSON, MapView, StateView } from "./types";
 
@@ -15,7 +16,10 @@ const join = {
   name: params.get("name") || "player-" + Math.floor(Math.random() * 1000),
   players: intParam("players", 2, 2, 6),
   spectate: params.get("spectate") === "1",
-  desyncAt: intParam("desync", 0, 0, 100000),
+  // ?desync=N corrupts this client's state at tick N to demo desync
+  // detection, which shows a report on every player's screen, so it only
+  // works together with ?debug=1.
+  desyncAt: params.get("debug") === "1" ? intParam("desync", 0, 0, 100000) : 0,
 };
 
 const $ = (id: string) => document.getElementById(id)!;
@@ -33,6 +37,12 @@ async function boot(): Promise<void> {
   let notice = "";
   let noticeUntil = 0;
   const input = new Input(canvas, (c: CommandJSON) => {
+    if (!net.connected()) {
+      // The relay cannot get it, so say so rather than appear to obey.
+      notice = "not connected: order not sent";
+      noticeUntil = performance.now() + 3000;
+      return;
+    }
     const err = window.lsw.issue(JSON.stringify(c));
     if (err) {
       // Show it: the order did not go out, so the units will not move.
@@ -50,18 +60,13 @@ async function boot(): Promise<void> {
   let s: StateView | null = null;
   let polledAt = 0;
 
-  // step runs buffered ticks for up to budgetMs. The bridge runs at most 50
-  // ticks per advance call, and WASM shares the main thread, so a long
-  // backlog (reconnect, late join) is fast-forwarded a slice per frame
-  // instead of freezing the tab. Returns the ticks run.
+  // step runs buffered ticks for up to budgetMs. WASM shares the main
+  // thread and one advance call does not yield, so the pacer sizes each
+  // call from the measured cost of a tick; a long backlog (reconnect, late
+  // join) is fast-forwarded a slice per frame instead of freezing the tab.
+  const pacer = new Pacer();
   const step = (budgetMs: number): number => {
-    const start = performance.now();
-    let total = 0;
-    do {
-      const ran = window.lsw.advance(50);
-      if (ran === 0) break;
-      total += ran;
-    } while (performance.now() - start < budgetMs);
+    const total = runFor(pacer, (n) => window.lsw.advance(n), budgetMs);
     if (total > 0) {
       const now = performance.now();
       for (let i = 0; i < Math.min(total, 20); i++) tickTimes.push(now);
@@ -74,7 +79,7 @@ async function boot(): Promise<void> {
   // Background tabs get no animation frames; keep executing ticks so the
   // hash reports keep flowing and the client never falls far behind.
   setInterval(() => {
-    if (document.hidden) step(50);
+    if (document.hidden) step(20);
   }, 500);
 
   const frame = (): void => {
