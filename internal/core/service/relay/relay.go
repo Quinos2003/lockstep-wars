@@ -57,10 +57,11 @@ type Config struct {
 	// cannot hold MaxRooms forever.
 	LobbyTicks uint32
 
-	// CheckpointEvery asks one player for a state snapshot this often
-	// (ticks). Once its hash matches the hash every connected player
-	// reported, it becomes the room checkpoint: reconnects and late joins
-	// restore it and replay only the bundles after it. 0 disables.
+	// CheckpointEvery is how often (ticks) the relay keeps a checkpoint:
+	// the world state its own replay sealer reached by stepping the input
+	// log. Reconnects and late joins restore it and replay only the bundles
+	// after it. It is built by the relay, never taken from a client, so no
+	// player can plant a state. 0 disables.
 	CheckpointEvery uint32
 }
 
@@ -133,12 +134,6 @@ type room struct {
 	logBytes         int    // encoded size of the input log so far
 	playedTicks      int    // ticks closed while a player was connected
 
-	agreedTick  uint32 // latest tick every connected player hashed identically
-	haveAgreed  bool
-	checkpoint  *protocol.Checkpoint
-	cpWanted    uint32 // tick of the outstanding checkpoint request
-	cpRequested bool
-
 	seal *sealer
 }
 
@@ -155,12 +150,23 @@ type sealer struct {
 	queue []protocol.Bundle // fed but not yet stepped
 	fed   int               // bundles fed so far
 
-	wmu    sync.Mutex
-	seed   uint64
-	names  int
-	w      *sim.World
-	cps    []uint64
-	broken bool // the sim panicked; no replay
+	wmu     sync.Mutex
+	seed    uint64
+	names   int
+	w       *sim.World
+	cps     []uint64
+	broken  bool   // the sim panicked; no replay and no more checkpoints
+	cpEvery uint32 // keep the world state every this many ticks (0 = never)
+
+	cpMu sync.Mutex
+	cp   *protocol.Checkpoint // latest state kept for reconnects
+}
+
+// checkpoint returns the latest kept state, or nil.
+func (z *sealer) checkpoint() *protocol.Checkpoint {
+	z.cpMu.Lock()
+	defer z.cpMu.Unlock()
+	return z.cp
 }
 
 func (z *sealer) feed(b protocol.Bundle) {
@@ -198,6 +204,12 @@ func (z *sealer) advance(log ports.Logger) {
 		z.w.Step(replay.Inputs(b))
 		if z.w.Tick%replay.CheckpointEvery == 0 {
 			z.cps = append(z.cps, z.w.Hash()) // hash only where it is kept
+		}
+		if z.cpEvery > 0 && z.w.Tick%z.cpEvery == 0 {
+			cp := &protocol.Checkpoint{Tick: z.w.Tick - 1, Data: z.w.EncodeState()}
+			z.cpMu.Lock()
+			z.cp = cp
+			z.cpMu.Unlock()
 		}
 	}
 }
@@ -485,7 +497,7 @@ func (s *Service) hello(p ports.Peer, h protocol.Hello) {
 	if r.freeSeat() < 0 {
 		r.started = true
 		r.seed = s.entropy.Uint64()
-		r.seal = &sealer{seed: r.seed, names: r.size}
+		r.seal = &sealer{seed: r.seed, names: r.size, cpEvery: s.cfg.CheckpointEvery}
 		r.broadcast(protocol.Start{Seed: r.seed, Names: r.names()})
 		s.log.Printf("room %s: started with %d players, seed %d", r.id, r.size, r.seed)
 	}
@@ -506,7 +518,7 @@ const catchupChunkBytes = 256 << 10
 func (s *Service) catchUp(p ports.Peer, r *room) {
 	send(p, protocol.Start{Seed: r.seed, Names: r.names()})
 	bundles := r.log
-	if cp := r.checkpoint; cp != nil {
+	if cp := r.seal.checkpoint(); cp != nil && int(cp.Tick) < len(r.log) {
 		send(p, *cp)
 		bundles = r.log[cp.Tick+1:]
 	}
@@ -643,7 +655,6 @@ func (s *Service) Tick() {
 				z.background(s.log)
 			}()
 		}
-		s.requestCheckpoint(r)
 		if old := r.nextTick - 1; old >= s.cfg.HashWindow {
 			delete(r.hashes, old-s.cfg.HashWindow)
 		}
@@ -695,9 +706,6 @@ func (s *Service) hash(p ports.Peer, h protocol.Hash) {
 	entries = append(entries, hashEntry{slot: m.slot, hash: h.Hash})
 	r.hashes[h.Tick] = entries
 	if entries[0].hash == h.Hash {
-		if len(entries) >= r.connectedCount() && (!r.haveAgreed || h.Tick > r.agreedTick) && !r.desynced {
-			r.agreedTick, r.haveAgreed = h.Tick, true
-		}
 		return
 	}
 	// mismatch: keep the earliest diverging tick
@@ -722,10 +730,6 @@ func (s *Service) snapshot(p ports.Peer, sn protocol.Snapshot) {
 		return
 	}
 	r := m.room
-	if r.cpRequested && sn.Tick == r.cpWanted && !(r.desynced && sn.Tick == r.desyncTick) {
-		s.acceptCheckpoint(r, sn)
-		return
-	}
 	if !r.desynced || r.reported || sn.Tick != r.desyncTick {
 		return
 	}
@@ -751,46 +755,6 @@ func (s *Service) report(r *room) {
 		s.log.Printf("room %s: desync tick %d: %s", r.id, r.desyncTick, l)
 	}
 	r.broadcast(rep)
-}
-
-func (r *room) connectedCount() int {
-	n := 0
-	for _, sl := range r.slots {
-		if sl.connected {
-			n++
-		}
-	}
-	return n
-}
-
-// requestCheckpoint asks the lowest connected slot for its state at the
-// latest agreed tick.
-func (s *Service) requestCheckpoint(r *room) {
-	if s.cfg.CheckpointEvery == 0 || r.desynced || !r.haveAgreed || r.nextTick%s.cfg.CheckpointEvery != 0 {
-		return
-	}
-	if r.checkpoint != nil && r.agreedTick <= r.checkpoint.Tick {
-		return
-	}
-	for _, sl := range r.slots {
-		if sl.connected {
-			r.cpWanted, r.cpRequested = r.agreedTick, true
-			send(sl.peer, protocol.SnapshotRequest{Tick: r.agreedTick})
-			return
-		}
-	}
-}
-
-// acceptCheckpoint stores a snapshot only if it hashes to the value every
-// connected player agreed on, so one client cannot plant a bad state.
-func (s *Service) acceptCheckpoint(r *room, sn protocol.Snapshot) {
-	r.cpRequested = false
-	entries := r.hashes[sn.Tick]
-	if len(entries) == 0 || sim.HashBytes(sn.Data) != entries[0].hash {
-		s.log.Printf("room %s: checkpoint for tick %d rejected (hash mismatch)", r.id, sn.Tick)
-		return
-	}
-	r.checkpoint = &protocol.Checkpoint{Tick: sn.Tick, Data: sn.Data}
 }
 
 // diffSnapshots compares every reported snapshot against the lowest slot's.
