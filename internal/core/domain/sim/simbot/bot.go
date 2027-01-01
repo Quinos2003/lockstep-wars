@@ -19,6 +19,16 @@ func Inputs(w *sim.World) []sim.Input {
 		pid := sim.PlayerID(p)
 		var seq uint32
 		emit := func(c sim.Command) {
+			// DecodeCommand rejects more than MaxCmdUnits units, so a big
+			// army is split into several commands instead of being dropped.
+			units := c.Units
+			for len(units) > sim.MaxCmdUnits {
+				c.Units = units[:sim.MaxCmdUnits]
+				out = append(out, sim.Input{Player: pid, Seq: seq, Data: c.Encode()})
+				seq++
+				units = units[sim.MaxCmdUnits:]
+			}
+			c.Units = units
 			out = append(out, sim.Input{Player: pid, Seq: seq, Data: c.Encode()})
 			seq++
 		}
