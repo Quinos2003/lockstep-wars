@@ -13,6 +13,7 @@ type lagRoom struct {
 	t    *testing.T
 	h    *harness
 	a, b *peer
+	bTok string
 	tick uint32
 }
 
@@ -20,7 +21,7 @@ func newLagRoom(t *testing.T, cfg relay.Config) *lagRoom {
 	h := newHarnessWith(t, cfg)
 	r := &lagRoom{t: t, h: h, a: hello(h, "lag", "a", ""), b: hello(h, "lag", "b", "")}
 	r.a.take()
-	r.b.take()
+	r.bTok = decodeAll(t, r.b.take())[0].(protocol.Welcome).Token
 	return r
 }
 
@@ -99,5 +100,35 @@ func TestFixedDelayWhenAdaptiveIsOff(t *testing.T) {
 	r := newLagRoom(t, cfg)
 	if d := r.run(100, 7, 7); len(d) != 0 {
 		t.Fatalf("delay changed with adaptation off: %v", d)
+	}
+}
+
+// A reconnecting player fast-forwards the last few ticks and reports their
+// hashes in a burst, each a little late. That is catch-up, not latency, so
+// it must not drag the delay up; lag counts only from the reconnect on.
+func TestReconnectBurstIsNotLatency(t *testing.T) {
+	r := newLagRoom(t, relay.DefaultConfig())
+	r.run(60, 0, 0) // delay settles at MinDelay
+	r.h.relay.Disconnect(r.b)
+	r.run(39, 0, 1000) // the next Tick is a DelayEvery boundary
+	r.b = hello(r.h, "lag", "b", r.bTok)
+	r.b.take()
+	for tick := r.tick - 25; tick < r.tick; tick++ { // lags 24..0, all < maxLagSample
+		r.h.relay.HandleFrame(r.b, protocol.Encode(protocol.Hash{Tick: tick, Hash: 1}))
+	}
+	if d := r.run(1, 0, 0); last(d) > 2 {
+		t.Fatalf("reconnect burst raised the delay to %d", last(d))
+	}
+}
+
+// A MaxDelay above the wire limit is capped, so the relay never sends a
+// Delay the clients' decoder refuses.
+func TestDelayNeverExceedsWireLimit(t *testing.T) {
+	cfg := relay.DefaultConfig()
+	cfg.MaxDelay = 40
+	r := newLagRoom(t, cfg)
+	d := r.run(200, 29, 0)
+	if last(d) != protocol.MaxInputDelay {
+		t.Fatalf("delay %d, want the wire cap %d", last(d), protocol.MaxInputDelay)
 	}
 }

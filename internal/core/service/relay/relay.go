@@ -124,7 +124,8 @@ type slotState struct {
 	inputs    uint32 // inputs received since the last Tick
 	lagQ      int32  // smoothed lag in quarter ticks
 	haveLag   bool
-	logBytes  int // this player's share of the input log so far
+	lagFrom   uint32 // hashes for earlier ticks come from a catch-up, not latency
+	logBytes  int    // this player's share of the input log so far
 }
 
 type room struct {
@@ -500,6 +501,7 @@ func (s *Service) hello(p ports.Peer, h protocol.Hello) {
 				sl.peer.Close()
 			}
 			sl.peer, sl.connected = p, true
+			sl.lagFrom, sl.haveLag = r.nextTick, false
 			s.peers[p] = &member{room: r, slot: uint8(i)}
 			s.welcome(p, r, uint8(i), sl.token)
 			if r.started {
@@ -745,7 +747,9 @@ func (s *Service) hash(p ports.Peer, h protocol.Hash) {
 			return
 		}
 	}
-	r.slots[m.slot].sampleLag(int32(r.nextTick - h.Tick - 1))
+	if sl := r.slots[m.slot]; h.Tick >= sl.lagFrom {
+		sl.sampleLag(int32(r.nextTick - h.Tick - 1))
+	}
 	entries = append(entries, hashEntry{slot: m.slot, hash: h.Hash})
 	r.hashes[h.Tick] = entries
 	if entries[0].hash == h.Hash {
@@ -832,8 +836,8 @@ func (s *Service) adaptDelay(r *room) {
 	if want < int32(s.cfg.MinDelay) {
 		want = int32(s.cfg.MinDelay)
 	}
-	if want > int32(s.cfg.MaxDelay) {
-		want = int32(s.cfg.MaxDelay)
+	if want > int32(min(s.cfg.MaxDelay, protocol.MaxInputDelay)) {
+		want = int32(min(s.cfg.MaxDelay, protocol.MaxInputDelay))
 	}
 	cur := int32(r.delay)
 	switch {
