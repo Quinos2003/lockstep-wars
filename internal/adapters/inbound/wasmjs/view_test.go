@@ -361,3 +361,64 @@ func TestReplayState(t *testing.T) {
 		t.Fatal("fog size")
 	}
 }
+
+func replayBytes(ticks int) []byte {
+	r := replay.Replay{Seed: 3, TickRate: sim.TickRate, Names: []string{"a", "b"}}
+	for i := 0; i < ticks; i++ {
+		r.Bundles = append(r.Bundles, protocol.Bundle{Tick: uint32(i)})
+	}
+	r.Seal()
+	return r.Encode()
+}
+
+func TestAPIReplayMode(t *testing.T) {
+	a := NewAPI()
+	if a.ReplayStep(5) != 0 || a.ReplaySeek(5) != 0 {
+		t.Fatal("replay calls did something outside replay mode")
+	}
+	if err := a.LoadReplay(make([]byte, MaxReplayBytes+1)); err != ErrBadArgs {
+		t.Fatalf("oversize replay: err %v", err)
+	}
+	if err := a.LoadReplay([]byte("garbage")); err == nil || a.RP != nil {
+		t.Fatalf("garbage replay: err %v", err)
+	}
+	if err := a.LoadReplay(replayBytes(700)); err != nil {
+		t.Fatal(err)
+	}
+	if n := a.ReplayStep(1000); n != MaxAdvancePerCall {
+		t.Fatalf("replayStep ran %d", n)
+	}
+	if a.ReplayStep(-3) != 0 {
+		t.Fatal("negative step ran ticks")
+	}
+	if left := a.ReplaySeek(650); left != 650-MaxAdvancePerCall-MaxSeekPerCall || a.RP.Tick() != MaxAdvancePerCall+MaxSeekPerCall {
+		t.Fatalf("seek left %d at tick %d", left, a.RP.Tick())
+	}
+	for a.ReplaySeek(650) != 0 {
+	}
+	if a.RP.Tick() != 650 {
+		t.Fatalf("seek ended at %d", a.RP.Tick())
+	}
+	v := BuildReplayState(a.RP, 1)
+	if v.Phase != "replay" || v.ViewAs != 1 || v.Replay == nil || v.Replay.Length != 700 || v.Tick != 650 {
+		t.Fatalf("replay state %+v", v)
+	}
+	if v.Players[0].Ore != sim.StartOre || v.Players[1].Ore != sim.StartOre || v.Players[0].Name != "a" {
+		t.Fatalf("replay players %+v", v.Players)
+	}
+	for _, bad := range []int{2, 9, -2} {
+		if BuildReplayState(a.RP, bad).ViewAs != -1 {
+			t.Fatalf("perspective %d not clamped", bad)
+		}
+	}
+	if &ReplayFog(a.RP, 1)[0] != &a.RP.World().Fog.Vis[1][0] || ReplayFog(a.RP, -1)[0] != sim.FogVisible {
+		t.Fatal("replay fog perspective wrong")
+	}
+	var got StateView
+	if err := json.Unmarshal(v.AppendJSON(nil), &got); err != nil || got.Replay == nil || got.Replay.Length != 700 {
+		t.Fatalf("replay JSON: %v %+v", err, got.Replay)
+	}
+	if err := a.Join("r", "n", 2, "", false, 0); err != nil || a.RP != nil {
+		t.Fatalf("join did not leave replay mode: %v", err)
+	}
+}

@@ -1,6 +1,10 @@
 package replay
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/Quinos2003/lockstep-wars/internal/core/domain/protocol"
+)
 
 func TestPlayerSeekMatchesStraightPlayback(t *testing.T) {
 	r, hashes := record(9, 2, 1000)
@@ -39,5 +43,48 @@ func TestPlayerStepStopsAtEnd(t *testing.T) {
 	}
 	if len(p.Replay().Names) != 2 || p.World().Tick != 50 {
 		t.Fatal("wrong replay state")
+	}
+}
+
+// SeekToward spreads a long seek over calls: each simulates at most max
+// ticks and reports what is left; the end state matches straight playback.
+func TestSeekTowardIsBounded(t *testing.T) {
+	r, hashes := record(9, 2, 1000)
+	p := NewPlayer(r)
+	var left []int
+	for {
+		n := p.SeekToward(950, 300)
+		left = append(left, n)
+		if n == 0 {
+			break
+		}
+	}
+	if len(left) != 4 || left[0] != 650 || left[1] != 350 || left[2] != 50 {
+		t.Fatalf("remaining per call %v, want [650 350 50 0]", left)
+	}
+	if p.World().Hash() != hashes[949] {
+		t.Fatal("chunked seek state differs from playback")
+	}
+	if n := p.SeekToward(10, 300); n != 0 || p.Tick() != 10 || p.World().Hash() != hashes[9] {
+		t.Fatalf("backward seek: %d left, tick %d", n, p.Tick())
+	}
+	if n := p.SeekToward(-4, 300); n != 0 || p.Tick() != 0 {
+		t.Fatalf("negative seek: %d left, tick %d", n, p.Tick())
+	}
+}
+
+// Long replays space keyframes so there are at most MaxKeyframes.
+func TestLongReplaySpacesKeyframes(t *testing.T) {
+	for _, c := range []struct{ ticks, every int }{
+		{1000, KeyframeEvery},
+		{KeyframeEvery * MaxKeyframes, KeyframeEvery},
+		{KeyframeEvery*MaxKeyframes + 1, 2 * KeyframeEvery},
+		{108000, 900},
+	} {
+		r := Replay{Seed: 1, Names: []string{"a", "b"}, Bundles: make([]protocol.Bundle, c.ticks)}
+		p := NewPlayer(r)
+		if int(p.every) != c.every || c.ticks/int(p.every) > MaxKeyframes {
+			t.Errorf("%d ticks: keyframe every %d, want %d", c.ticks, p.every, c.every)
+		}
 	}
 }
