@@ -62,7 +62,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Add("Vary", "Accept-Encoding")
 	clean := path.Clean("/" + r.URL.Path)
-	if acceptsGzip(r.Header.Get("Accept-Encoding")) && !strings.HasSuffix(clean, "/") {
+	// Directory paths (the raw path, since Clean drops a trailing slash) go
+	// to the file server, and so does ".../index.html", which ServeFile
+	// answers with a redirect to "./" that must not be labelled gzip.
+	if acceptsGzip(r.Header.Get("Accept-Encoding")) && !strings.HasSuffix(r.URL.Path, "/") &&
+		!strings.HasSuffix(clean, "/index.html") {
 		gz := filepath.Join(h.Dir, filepath.FromSlash(clean)) + ".gz"
 		if st, err := os.Stat(gz); err == nil && !st.IsDir() {
 			if ct := mime.TypeByExtension(path.Ext(clean)); ct != "" {
