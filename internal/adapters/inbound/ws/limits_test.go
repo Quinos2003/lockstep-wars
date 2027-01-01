@@ -14,6 +14,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/Quinos2003/lockstep-wars/internal/adapters/inbound/ws"
+	"github.com/Quinos2003/lockstep-wars/internal/core/domain/protocol"
 	"github.com/Quinos2003/lockstep-wars/internal/core/ports"
 )
 
@@ -163,12 +164,18 @@ func TestPerIPCapUsesProxyHeader(t *testing.T) {
 
 // sender records the peer the relay sees, so the test can push frames at it.
 type sender struct {
-	mu   sync.Mutex
-	peer ports.Peer
+	mu     sync.Mutex
+	peer   ports.Peer
+	frames int
 }
 
-func (s *sender) HandleFrame(p ports.Peer, _ []byte) { s.mu.Lock(); s.peer = p; s.mu.Unlock() }
-func (s *sender) Disconnect(ports.Peer)              {}
+func (s *sender) HandleFrame(p ports.Peer, _ []byte) {
+	s.mu.Lock()
+	s.peer = p
+	s.frames++
+	s.mu.Unlock()
+}
+func (s *sender) Disconnect(ports.Peer) {}
 
 // A client that does not read is dropped once the bytes queued for it pass
 // QueueBytes, even while the frame count is far below QueueSize.
@@ -213,4 +220,188 @@ func TestQueueBytesCap(t *testing.T) {
 	if got >= 64 {
 		t.Fatalf("all %d frames delivered; the client should have been dropped", got)
 	}
+}
+
+func TestSilentConnectionIsClosed(t *testing.T) {
+	url, ctx := serve(t, &ws.Handler{Relay: &nopRelay{}, Log: nopLog{}, HelloTimeout: 100 * time.Millisecond})
+	c, _, err := websocket.Dial(ctx, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.CloseNow()
+	if !closedSoon(ctx, c) {
+		t.Fatal("a connection that never sent a frame was kept")
+	}
+}
+
+// pinger answers nothing: a client that stops reading never processes the
+// server's pings, like a half-open socket.
+func TestUnansweredPingsDropTheClient(t *testing.T) {
+	h := &ws.Handler{Relay: &nopRelay{}, Log: nopLog{}, PingInterval: 50 * time.Millisecond, PingTimeout: 50 * time.Millisecond}
+	url, ctx := serve(t, h)
+
+	// A client that keeps reading answers pings and stays.
+	alive, _, err := websocket.Dial(ctx, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer alive.CloseNow()
+	_ = alive.Write(ctx, websocket.MessageBinary, []byte{1})
+	rctx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
+	_, _, err = alive.Read(rctx)
+	cancel()
+	if err == nil || !strings.Contains(err.Error(), "deadline") {
+		t.Fatalf("a reading client was dropped: %v", err)
+	}
+
+	// A client that stops reading leaves pings unanswered and is dropped.
+	dead, _, err := websocket.Dial(ctx, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dead.CloseNow()
+	_ = dead.Write(ctx, websocket.MessageBinary, []byte{1})
+	time.Sleep(400 * time.Millisecond)
+	if !closedSoon(ctx, dead) {
+		t.Fatal("a client that never answered pings was kept")
+	}
+}
+
+// Normal frames are small; the one big frame allowed is the snapshot reply
+// after the relay asks for one, and only once.
+func TestReadLimitWidensOnlyForOneSnapshot(t *testing.T) {
+	s := &sender{}
+	url, ctx := serve(t, &ws.Handler{Relay: s, Log: nopLog{}})
+
+	c, _, err := websocket.Dial(ctx, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.CloseNow()
+	if err := c.Write(ctx, websocket.MessageBinary, make([]byte, ws.SmallReadLimit+1)); err != nil {
+		t.Fatal(err)
+	}
+	if !closedSoon(ctx, c) {
+		t.Fatal("an oversize normal frame was accepted")
+	}
+
+	c, _, err = websocket.Dial(ctx, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.CloseNow()
+	_ = c.Write(ctx, websocket.MessageBinary, []byte{1})
+	var p ports.Peer
+	for i := 0; i < 100 && p == nil; i++ {
+		time.Sleep(10 * time.Millisecond)
+		s.mu.Lock()
+		p = s.peer
+		s.mu.Unlock()
+	}
+	_ = p.Send(protocol.Encode(protocol.SnapshotRequest{Tick: 1}))
+	if _, _, err := c.Read(ctx); err != nil { // the request reaches the client first
+		t.Fatal(err)
+	}
+	snap := protocol.Encode(protocol.Snapshot{Tick: 1, Data: make([]byte, 100<<10)})
+	if err := c.Write(ctx, websocket.MessageBinary, snap); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Write(ctx, websocket.MessageBinary, []byte{2}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Write(ctx, websocket.MessageBinary, snap); err != nil {
+		t.Fatal(err)
+	}
+	if !closedSoon(ctx, c) {
+		t.Fatal("a second big frame after one snapshot was accepted")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.frames < 3 {
+		t.Fatalf("relay saw %d frames; the snapshot reply should have reached it", s.frames)
+	}
+}
+
+func TestClientIPHeaderIsValidated(t *testing.T) {
+	url, ctx := serve(t, &ws.Handler{Relay: &nopRelay{}, Log: nopLog{}, MaxConnsPerIP: 1, ClientIPHeader: "Fly-Client-IP"})
+	dial := func(ip string) (*websocket.Conn, *http.Response, error) {
+		h := http.Header{}
+		if ip != "" {
+			h.Set("Fly-Client-IP", ip)
+		}
+		return websocket.Dial(ctx, url, &websocket.DialOptions{HTTPHeader: h})
+	}
+	for _, bad := range []string{"", "not-an-ip", "1.2.3.4, 5.6.7.8"} {
+		if _, resp, err := dial(bad); err == nil || resp == nil || resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("header %q: want 400, got %v", bad, err)
+		}
+	}
+	a, _, err := dial("2001:db8:1:2::1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.CloseNow()
+	if _, resp, err := dial("2001:db8:1:2:ffff::9"); err == nil || resp == nil || resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("a second address in the same /64 was not capped: %v", err)
+	}
+	b, _, err := dial("2001:db8:1:3::1")
+	if err != nil {
+		t.Fatalf("a different /64 was refused: %v", err)
+	}
+	defer b.CloseNow()
+	c, _, err := dial("::ffff:198.51.100.7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.CloseNow()
+	if _, resp, err := dial("198.51.100.7"); err == nil || resp == nil || resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("IPv4-mapped and plain IPv4 not treated as one address: %v", err)
+	}
+}
+
+func TestCloseAllFlushesAndCloses(t *testing.T) {
+	s := &sender{}
+	h := &ws.Handler{Relay: s, Log: nopLog{}}
+	url, ctx := serve(t, h)
+	c, _, err := websocket.Dial(ctx, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.CloseNow()
+	_ = c.Write(ctx, websocket.MessageBinary, []byte{1})
+	var p ports.Peer
+	for i := 0; i < 100 && p == nil; i++ {
+		time.Sleep(10 * time.Millisecond)
+		s.mu.Lock()
+		p = s.peer
+		s.mu.Unlock()
+	}
+	// Many frames queued at once: CloseAll must let them all go out first.
+	const queued = 300
+	for i := 0; i < queued-1; i++ {
+		_ = p.Send(protocol.Encode(protocol.Hash{Tick: uint32(i)}))
+	}
+	_ = p.Send(protocol.Encode(protocol.Error{Text: "server restarting"}))
+	done := make(chan struct{})
+	go func() {
+		cctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		h.CloseAll(cctx)
+		close(done)
+	}()
+	var last []byte
+	for i := 0; i < queued; i++ {
+		_, data, err := c.Read(ctx)
+		if err != nil {
+			t.Fatalf("frame %d of %d lost on shutdown: %v", i, queued, err)
+		}
+		last = data
+	}
+	if m, _ := protocol.Decode(last); m == nil || m.Type() != protocol.TypeError {
+		t.Fatalf("last frame %v, want the Error frame", m)
+	}
+	if _, _, err := c.Read(ctx); websocket.CloseStatus(err) != websocket.StatusGoingAway {
+		t.Fatalf("close status %v", err)
+	}
+	<-done
 }

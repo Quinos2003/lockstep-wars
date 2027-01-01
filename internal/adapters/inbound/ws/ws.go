@@ -41,8 +41,17 @@ type Handler struct {
 	// ClientIPHeader names a header carrying the client address, set by a
 	// trusted proxy in front (for example "Fly-Client-IP"). Empty means use
 	// the TCP peer address. Never set it without such a proxy: clients can
-	// send any header.
+	// send any header. When set, a request without a valid address in it is
+	// refused, since it did not come through the proxy.
 	ClientIPHeader string
+
+	// HelloTimeout is how long a new connection may take to send its first
+	// frame (0 = DefaultHelloTimeout).
+	HelloTimeout time.Duration
+	// PingInterval and PingTimeout drive keepalive pings (0 = defaults). A
+	// lobby client sends nothing, so pings, not traffic, find dead sockets.
+	PingInterval time.Duration
+	PingTimeout  time.Duration
 
 	// MaxConns caps concurrent connections (0 = DefaultMaxConns).
 	MaxConns int64
@@ -54,6 +63,7 @@ type Handler struct {
 	conns atomic.Int64
 	ipMu  sync.Mutex
 	perIP map[string]int
+	live  map[*conn]struct{} // under ipMu, for CloseAll
 }
 
 // Defaults for the limits above. A normal client sends about 20 frames a
@@ -64,8 +74,19 @@ const (
 	DefaultFrameRate     = 100
 	DefaultFrameBurst    = 200
 	DefaultQueueBytes    = 8 << 20
-	// ReadLimit is the largest frame a client may send.
-	ReadLimit = protocol.MaxFrameBytes
+	DefaultHelloTimeout  = 10 * time.Second
+	DefaultPingInterval  = 25 * time.Second
+	DefaultPingTimeout   = 10 * time.Second
+
+	// SmallReadLimit is the largest frame a client sends in normal play: an
+	// Input is at most MaxCommandBytes plus its header, a Hello a few
+	// hundred bytes.
+	SmallReadLimit = 2048
+	// ReadLimit is the largest frame a client may ever send: a Snapshot.
+	// It is allowed for one frame after the relay asks this connection for
+	// a snapshot, within snapshotWindow.
+	ReadLimit      = protocol.MaxFrameBytes
+	snapshotWindow = 10 * time.Second
 )
 
 // bucket is a token-bucket rate limiter for one connection.
@@ -94,6 +115,7 @@ type conn struct {
 	out      chan []byte
 	queued   atomic.Int64 // bytes in out, not yet written
 	maxBytes int64
+	bigUntil atomic.Int64 // unix nanos until which one big frame may arrive
 	once     sync.Once
 	done     chan struct{}
 	cancel   context.CancelFunc
@@ -108,6 +130,12 @@ func (c *conn) Send(frame []byte) error {
 	case <-c.done:
 		return nil
 	default:
+	}
+	if len(frame) > 0 && protocol.Type(frame[0]) == protocol.TypeSnapshotRequest {
+		// The reply is the one frame a client sends that is bigger than
+		// SmallReadLimit. The new limit applies from the next message read.
+		c.bigUntil.Store(time.Now().Add(snapshotWindow).UnixNano())
+		c.c.SetReadLimit(ReadLimit)
 	}
 	n := int64(len(frame))
 	if c.queued.Add(n) > c.maxBytes {
@@ -124,18 +152,27 @@ func (c *conn) Send(frame []byte) error {
 	return nil
 }
 
-// clientIP is the address used for per-IP limits.
-func (h *Handler) clientIP(r *http.Request) string {
+// clientIP is the key used for per-IP limits: the IPv4 address, or the
+// IPv6 /64 (one host often holds a whole /64). With ClientIPHeader set it
+// comes from that header, and ok is false when the header is missing or
+// not an address, which means the request bypassed the proxy.
+func (h *Handler) clientIP(r *http.Request) (key string, ok bool) {
+	raw := ""
 	if h.ClientIPHeader != "" {
-		if v := strings.TrimSpace(r.Header.Get(h.ClientIPHeader)); v != "" {
-			return v
-		}
+		raw = strings.TrimSpace(r.Header.Get(h.ClientIPHeader))
+	} else if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		raw = host
+	} else {
+		raw = r.RemoteAddr
 	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
+	ip := net.ParseIP(raw)
+	if ip == nil {
+		return "", false
 	}
-	return host
+	if v4 := ip.To4(); v4 != nil {
+		return v4.String(), true
+	}
+	return ip.Mask(net.CIDRMask(64, 128)).String() + "/64", true
 }
 
 // takeIP reserves a connection for an address, or reports the cap is hit.
@@ -183,7 +220,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer h.conns.Add(-1)
-	ip := h.clientIP(r)
+	ip, ok := h.clientIP(r)
+	if !ok {
+		http.Error(w, "bad client address", http.StatusBadRequest)
+		return
+	}
 	if !h.takeIP(ip) {
 		http.Error(w, "too many connections from this address", http.StatusTooManyRequests)
 		return
@@ -196,7 +237,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	wc.SetReadLimit(ReadLimit)
+	wc.SetReadLimit(SmallReadLimit)
 	rate, burst := h.FrameRate, h.FrameBurst
 	if rate <= 0 {
 		rate = DefaultFrameRate
@@ -215,17 +256,31 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithCancel(r.Context())
 	c := &conn{c: wc, out: make(chan []byte, q), maxBytes: qb, done: make(chan struct{}), cancel: cancel}
+	h.track(c, true)
 	defer func() {
+		h.track(c, false)
 		h.Relay.Disconnect(c)
 		c.Close()
 		_ = wc.CloseNow()
 	}()
 	go c.writeLoop(ctx)
-	for {
-		typ, data, err := wc.Read(ctx)
+	go h.pingLoop(ctx, c)
+	hello := h.HelloTimeout
+	if hello <= 0 {
+		hello = DefaultHelloTimeout
+	}
+	for first := true; ; first = false {
+		rctx, rcancel := ctx, context.CancelFunc(func() {})
+		if first {
+			// A connection that never says Hello would hold a slot forever.
+			rctx, rcancel = context.WithTimeout(ctx, hello)
+		}
+		typ, data, err := wc.Read(rctx)
+		rcancel()
 		if err != nil {
 			return
 		}
+		c.afterRead(data)
 		if !limit.allow(time.Now()) {
 			_ = wc.Close(websocket.StatusPolicyViolation, "rate limit")
 			return
@@ -235,6 +290,91 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		h.Relay.HandleFrame(c, data)
 	}
+}
+
+// afterRead drops the read limit back to SmallReadLimit once the big frame
+// allowed by a SnapshotRequest has arrived, or the window has passed, so a
+// client gets at most one big frame per request.
+func (c *conn) afterRead(data []byte) {
+	until := c.bigUntil.Load()
+	if until == 0 {
+		return
+	}
+	snapshot := len(data) > 0 && protocol.Type(data[0]) == protocol.TypeSnapshot
+	if snapshot || len(data) > SmallReadLimit || time.Now().UnixNano() > until {
+		c.bigUntil.Store(0)
+		c.c.SetReadLimit(SmallReadLimit)
+	}
+}
+
+// pingLoop pings the client and drops it when a pong does not come back in
+// time: it finds half-open sockets and idle lobby clients that are gone.
+func (h *Handler) pingLoop(ctx context.Context, c *conn) {
+	every, wait := h.PingInterval, h.PingTimeout
+	if every <= 0 {
+		every = DefaultPingInterval
+	}
+	if wait <= 0 {
+		wait = DefaultPingTimeout
+	}
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			pctx, cancel := context.WithTimeout(ctx, wait)
+			err := c.c.Ping(pctx)
+			cancel()
+			if err != nil {
+				c.Close()
+				return
+			}
+		}
+	}
+}
+
+func (h *Handler) track(c *conn, add bool) {
+	h.ipMu.Lock()
+	defer h.ipMu.Unlock()
+	if h.live == nil {
+		h.live = map[*conn]struct{}{}
+	}
+	if add {
+		h.live[c] = struct{}{}
+	} else {
+		delete(h.live, c)
+	}
+}
+
+// CloseAll closes every open connection, first giving each up to the
+// context's deadline to flush frames already queued (such as the relay's
+// shutdown Error). http.Server.Shutdown does not close hijacked websocket
+// connections, so the composition root calls this after it.
+func (h *Handler) CloseAll(ctx context.Context) {
+	h.ipMu.Lock()
+	conns := make([]*conn, 0, len(h.live))
+	for c := range h.live {
+		conns = append(conns, c)
+	}
+	h.ipMu.Unlock()
+	var wg sync.WaitGroup
+	for _, c := range conns {
+		wg.Add(1)
+		go func() { // close handshakes in parallel; each can wait on its peer
+			defer wg.Done()
+			for c.queued.Load() > 0 && ctx.Err() == nil {
+				select {
+				case <-ctx.Done():
+				case <-time.After(10 * time.Millisecond):
+				}
+			}
+			_ = c.c.Close(websocket.StatusGoingAway, "server restarting")
+			c.Close()
+		}()
+	}
+	wg.Wait()
 }
 
 func (c *conn) writeLoop(ctx context.Context) {
