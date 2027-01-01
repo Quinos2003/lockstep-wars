@@ -131,6 +131,11 @@ var (
 	ErrNotPlaying = errors.New("session: not playing")
 	// ErrBadCommand is returned by Issue for a command the sim would drop.
 	ErrBadCommand = errors.New("session: invalid command")
+	// ErrBadCheckpoint is returned for a checkpoint this client cannot
+	// restore (another match, a tick mismatch, or a state format from a
+	// different build). The relay sends only the bundles after it, so the
+	// session cannot catch up and fails with a reload message instead.
+	ErrBadCheckpoint = errors.New("session: cannot restore checkpoint")
 )
 
 // HandleFrame processes one frame from the relay.
@@ -164,6 +169,15 @@ func (s *Session) HandleFrame(frame []byte) error {
 		s.contig = 0
 		s.lastHash = 0
 		s.state = StatePlaying
+	case protocol.Checkpoint:
+		if s.world == nil {
+			return ErrUnexpected
+		}
+		if err := s.restore(m); err != nil {
+			s.errText = "cannot restore the match state (client out of date?); reload the page"
+			s.state = StateFailed
+			return err
+		}
 	case protocol.Bundle:
 		if s.world == nil {
 			return ErrUnexpected
@@ -189,6 +203,36 @@ func (s *Session) HandleFrame(frame []byte) error {
 	default:
 		return ErrUnexpected
 	}
+	return nil
+}
+
+// restore jumps the world to a relay checkpoint (state after tick
+// cp.Tick), so only later bundles need replaying.
+func (s *Session) restore(cp protocol.Checkpoint) error {
+	if cp.Tick < s.world.Tick {
+		return nil // already past it; the bundles after it still apply
+	}
+	w, err := sim.Restore(cp.Data)
+	if err != nil || w.Tick != cp.Tick+1 || w.Seed != s.seed {
+		return ErrBadCheckpoint
+	}
+	s.world = w
+	for t := range s.bundles {
+		if t < w.Tick {
+			delete(s.bundles, t)
+		}
+	}
+	// The next missing tick restarts from the restored tick, over whatever
+	// bundles are already held.
+	s.contig = w.Tick
+	for {
+		if _, ok := s.bundles[s.contig]; !ok {
+			break
+		}
+		s.contig++
+	}
+	s.lastHash = sim.HashBytes(cp.Data)
+	s.snapshots[cp.Tick%snapshotRing] = snapshot{tick: cp.Tick, valid: true, data: cp.Data}
 	return nil
 }
 

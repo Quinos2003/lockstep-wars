@@ -304,3 +304,37 @@ func TestSeparationDoesNotPushIntoRock(t *testing.T) {
 		t.Fatal("the other unit was not pushed apart")
 	}
 }
+
+// On open ground a unit exactly Spread tiles away on the diagonal sits on
+// both arrival bounds at once (Chebyshev == Spread, cost == Spread
+// diagonals) and counts as arrived; one tile further out does not.
+func TestFlowArrivalBoundaryIsInclusive(t *testing.T) {
+	w := testWorld(1, 2)
+	goal := Tile{12, 12}
+	for y := goal.Y - 5; y <= goal.Y+5; y++ {
+		for x := goal.X - 5; x <= goal.X+5; x++ {
+			w.Grid.Terrain[w.Grid.Idx(Tile{x, y})] = TerrainGround
+		}
+	}
+	const spread = 2
+	for _, c := range []struct {
+		at      Tile
+		arrived bool
+	}{
+		{Tile{goal.X + spread, goal.Y + spread}, true},
+		{Tile{goal.X - spread, goal.Y + spread}, true},
+		{Tile{goal.X + spread, goal.Y}, true},
+		{Tile{goal.X + spread + 1, goal.Y + spread}, false},
+		{Tile{goal.X, goal.Y - spread - 1}, false},
+	} {
+		u := addUnit(w, 0, KindWarden, c.at)
+		u.Goal, u.Spread, u.Flow = goal, spread, true
+		before := u.Pos
+		if got := w.flowStep(u); got != c.arrived {
+			t.Errorf("unit at %v (goal %v, spread %d): arrived=%v, want %v", c.at, goal, spread, got, c.arrived)
+		}
+		if c.arrived && u.Pos != before {
+			t.Errorf("arrived unit at %v moved", c.at)
+		}
+	}
+}

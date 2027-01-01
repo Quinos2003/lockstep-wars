@@ -56,13 +56,21 @@ type Config struct {
 	// past it is closed with "room expired", so lobbies that never fill
 	// cannot hold MaxRooms forever.
 	LobbyTicks uint32
+
+	// CheckpointEvery is how often (ticks) the relay keeps a checkpoint:
+	// the world state its own replay sealer reached by stepping the input
+	// log. Reconnects and late joins restore it and replay only the bundles
+	// after it. It is built by the relay, never taken from a client, so no
+	// player can plant a state. 0 disables.
+	CheckpointEvery uint32
 }
 
 // DefaultConfig is used by cmd/relay.
 func DefaultConfig() Config {
 	return Config{InputDelay: 3, TickRate: sim.TickRate, MaxAhead: 50, HashWindow: 200, IdleTicks: 300,
 		MaxInputsPerTick: 16, MaxRooms: 256, MaxSpectators: 16, MaxMatchTicks: 2 * 60 * 60 * sim.TickRate,
-		MaxLogBytes: 16 << 20, SnapshotWait: 5 * sim.TickRate, LobbyTicks: 5 * 60 * sim.TickRate}
+		MaxLogBytes: 16 << 20, SnapshotWait: 5 * sim.TickRate, LobbyTicks: 5 * 60 * sim.TickRate,
+		CheckpointEvery: 30 * sim.TickRate}
 }
 
 // Service is the relay. It is safe for concurrent use.
@@ -142,12 +150,47 @@ type sealer struct {
 	queue []protocol.Bundle // fed but not yet stepped
 	fed   int               // bundles fed so far
 
-	wmu    sync.Mutex
-	seed   uint64
-	names  int
-	w      *sim.World
-	cps    []uint64
-	broken bool // the sim panicked; no replay
+	wmu     sync.Mutex
+	seed    uint64
+	names   int
+	w       *sim.World
+	cps     []uint64
+	broken  bool   // the sim panicked; no replay and no more checkpoints
+	cpEvery uint32 // keep the world state every this many ticks (0 = never)
+	cpMax   int    // largest state kept; 0 means protocol.MaxSnapshotBytes
+	cpBig   bool   // an oversize state was already logged
+
+	cpMu sync.Mutex
+	cp   *protocol.Checkpoint // latest state kept for reconnects
+}
+
+// keepCheckpoint stores the current state for reconnects. A state too big
+// for one Checkpoint frame would make every reconnecting client's decode
+// fail, so it keeps the previous checkpoint instead and logs once.
+func (z *sealer) keepCheckpoint(log ports.Logger) {
+	data := z.w.EncodeState()
+	max := z.cpMax
+	if max == 0 {
+		max = protocol.MaxSnapshotBytes
+	}
+	if len(data) > max {
+		if !z.cpBig {
+			z.cpBig = true
+			log.Printf("replay sealer: state at tick %d is %d bytes, over the %d checkpoint limit; keeping the previous checkpoint", z.w.Tick-1, len(data), max)
+		}
+		return
+	}
+	cp := &protocol.Checkpoint{Tick: z.w.Tick - 1, Data: data}
+	z.cpMu.Lock()
+	z.cp = cp
+	z.cpMu.Unlock()
+}
+
+// checkpoint returns the latest kept state, or nil.
+func (z *sealer) checkpoint() *protocol.Checkpoint {
+	z.cpMu.Lock()
+	defer z.cpMu.Unlock()
+	return z.cp
 }
 
 func (z *sealer) feed(b protocol.Bundle) {
@@ -185,6 +228,9 @@ func (z *sealer) advance(log ports.Logger) {
 		z.w.Step(replay.Inputs(b))
 		if z.w.Tick%replay.CheckpointEvery == 0 {
 			z.cps = append(z.cps, z.w.Hash()) // hash only where it is kept
+		}
+		if z.cpEvery > 0 && z.w.Tick%z.cpEvery == 0 {
+			z.keepCheckpoint(log)
 		}
 	}
 }
@@ -472,7 +518,7 @@ func (s *Service) hello(p ports.Peer, h protocol.Hello) {
 	if r.freeSeat() < 0 {
 		r.started = true
 		r.seed = s.entropy.Uint64()
-		r.seal = &sealer{seed: r.seed, names: r.size}
+		r.seal = &sealer{seed: r.seed, names: r.size, cpEvery: s.cfg.CheckpointEvery}
 		r.broadcast(protocol.Start{Seed: r.seed, Names: r.names()})
 		s.log.Printf("room %s: started with %d players, seed %d", r.id, r.size, r.seed)
 	}
@@ -492,7 +538,12 @@ const catchupChunkBytes = 256 << 10
 // frames of about catchupChunkBytes.
 func (s *Service) catchUp(p ports.Peer, r *room) {
 	send(p, protocol.Start{Seed: r.seed, Names: r.names()})
-	for _, chunk := range catchupChunks(r.log, catchupChunkBytes) {
+	bundles := r.log
+	if cp := r.seal.checkpoint(); cp != nil { // built from r.log, so cp.Tick < len(r.log)
+		send(p, *cp)
+		bundles = r.log[cp.Tick+1:]
+	}
+	for _, chunk := range catchupChunks(bundles, catchupChunkBytes) {
 		send(p, protocol.Catchup{Bundles: chunk})
 	}
 	if r.reported {

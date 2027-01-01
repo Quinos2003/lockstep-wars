@@ -26,6 +26,7 @@ func TestGoldenFrames(t *testing.T) {
 		{DesyncReport{Tick: 12, Lines: []string{"x", "y"}}, "090c0000000200000001000000780100000079"},
 		{Catchup{Bundles: []Bundle{b, {Tick: 10}}}, "0a0200000009000000020001020000000200000003040000000000000000000a0000000000"},
 		{Error{Text: "nope"}, "0b040000006e6f7065"},
+		{Checkpoint{Tick: 299, Data: []byte{1, 2, 3}}, "0c2b01000003000000010203"},
 	}
 	for _, c := range cases {
 		if got := hex.EncodeToString(Encode(c.m)); got != c.hex {
@@ -73,6 +74,8 @@ func TestDecodeEnforcesLimits(t *testing.T) {
 		{"catchup bundle over", Catchup{Bundles: []Bundle{{Inputs: inputs(MaxBundleInputs+1, 0)}}}, false},
 		{"snapshot at limit", Snapshot{Data: cmd(MaxSnapshotBytes)}, true},
 		{"snapshot over", Snapshot{Data: cmd(MaxSnapshotBytes + 1)}, false},
+		{"checkpoint at limit", Checkpoint{Data: cmd(MaxSnapshotBytes)}, true},
+		{"checkpoint over", Checkpoint{Data: cmd(MaxSnapshotBytes + 1)}, false},
 		{"desync lines at limit", DesyncReport{Lines: lines(MaxDesyncLines)}, true},
 		{"desync lines over", DesyncReport{Lines: lines(MaxDesyncLines + 1)}, false},
 		{"desync line over", DesyncReport{Lines: []string{long(MaxTextLen + 1)}}, false},

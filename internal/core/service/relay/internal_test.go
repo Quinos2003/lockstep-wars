@@ -183,3 +183,34 @@ func TestSealerSealsAPrefix(t *testing.T) {
 		}
 	}
 }
+
+type lineLog struct{ lines []string }
+
+func (l *lineLog) Printf(format string, args ...any) { l.lines = append(l.lines, format) }
+
+// A state too big for one Checkpoint frame is not kept: the previous
+// checkpoint stays and the overflow is logged once.
+func TestSealerSkipsOversizeCheckpoint(t *testing.T) {
+	z := &sealer{seed: 1, names: 2, cpEvery: 10}
+	feed := func(n int) {
+		for i := 0; i < n; i++ {
+			z.queue = append(z.queue, protocol.Bundle{Tick: uint32(z.fed)})
+			z.fed++
+		}
+	}
+	lg := &lineLog{}
+	feed(10)
+	z.advance(lg)
+	if cp := z.checkpoint(); cp == nil || cp.Tick != 9 {
+		t.Fatalf("first checkpoint %+v", cp)
+	}
+	z.cpMax = len(z.checkpoint().Data) - 1
+	feed(30)
+	z.advance(lg)
+	if cp := z.checkpoint(); cp.Tick != 9 {
+		t.Fatalf("oversize state replaced the checkpoint (now tick %d)", cp.Tick)
+	}
+	if len(lg.lines) != 1 {
+		t.Fatalf("logged %d times, want once", len(lg.lines))
+	}
+}
