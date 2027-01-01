@@ -512,3 +512,49 @@ func TestSortInputs(t *testing.T) {
 		}
 	}
 }
+
+func TestGatherWithFullLoadReturnsFirst(t *testing.T) {
+	w := testWorld(1, 2)
+	ore := w.spawnBuilding(Neutral, KindOre, Tile{12, 12})
+	ore.Amount = 100
+	for _, c := range []struct {
+		carry int32
+		phase uint8
+	}{{CarryAmount, GatherReturning}, {CarryAmount - 1, GatherToNode}} {
+		d := addUnit(w, 0, KindDrone, Tile{20, 20})
+		d.Carry = c.carry
+		w.apply(0, Command{Kind: CmdGather, Units: ids(d), Target: ore.ID})
+		if d.Phase != c.phase {
+			t.Fatalf("carry %d: phase %d, want %d", c.carry, d.Phase, c.phase)
+		}
+	}
+}
+
+func TestNewClampsPlayers(t *testing.T) {
+	for _, c := range []struct{ in, want int }{{-3, 1}, {0, 1}, {1, 1}, {6, 6}, {7, 6}, {100, 6}} {
+		if got := len(New(1, c.in).Players); got != c.want {
+			t.Errorf("New(players=%d) made %d players, want %d", c.in, got, c.want)
+		}
+	}
+}
+
+// freeTileNear searches rings out to 7 around a building, so a hub whose
+// first three rings are full still gets its units.
+func TestSpawnSearchesOuterRings(t *testing.T) {
+	w := testWorld(1, 1)
+	hub := w.Entity(1)
+	for y := int32(0); y < 6; y++ {
+		for x := int32(0); x < 6; x++ {
+			if x > 2 || y > 2 {
+				w.Grid.Terrain[w.Grid.Idx(Tile{x, y})] = TerrainRock
+			}
+		}
+	}
+	u := w.spawnUnitNear(0, KindDrone, hub)
+	if u == nil {
+		t.Fatal("no spawn with the first three rings blocked")
+	}
+	if got := TileOf(u.Pos); got.X < 6 && got.Y < 6 {
+		t.Fatalf("spawned inside the blocked rings at %v", got)
+	}
+}

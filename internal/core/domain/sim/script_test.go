@@ -115,6 +115,10 @@ func scriptInputs(w *World) []Input {
 	return in
 }
 
+// canonicalAt2000 pins World.Hash, the value peers compare, at the end of
+// the scripted game.
+const canonicalAt2000 = 0xca7f55ff0a45ba8e
+
 // TestScriptedGameCharacterization is not independent: the hashes were
 // recorded from this implementation. It flags any behaviour change, and it
 // runs under GOOS=js GOARCH=wasm to show the browser build agrees:
@@ -143,6 +147,12 @@ func TestScriptedGameCharacterization(t *testing.T) {
 			countKind(w, 0, KindWarden), countKind(w, 1, KindWarden),
 			countKind(w, 0, KindSpark), countKind(w, 1, KindSpark),
 			w.Players[0].Ore, w.Players[1].Ore, w.Players[0].Alive, w.Players[1].Alive)
+	}
+	if os.Getenv("SIM_PRINT_HASHES") != "" {
+		t.Logf("canonical %#x", w.Hash())
+	}
+	if h := w.Hash(); h != canonicalAt2000 {
+		t.Errorf("canonical hash at 2000: %#x, want %#x", h, uint64(canonicalAt2000))
 	}
 	for tick, h := range want {
 		if got[tick] != h {
