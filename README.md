@@ -116,13 +116,14 @@ internal/core/
   domain/sim        world, entities, commands, A*, combat, fog, hashing, snapshots, diff
   domain/protocol   wire messages and binary codec
   domain/replay     replay format
-  ports/            interfaces the services need (Peer, ReplayStore, Clock)
+  ports/            interfaces the services need (Peer, ReplayStore, Logger, Entropy)
   service/relay     rooms, turn ordering, hash checks, desync reports, catch-up
   service/session   client-side lockstep: input delay, bundle buffer, hashing, snapshots
 internal/adapters/
   inbound/ws        WebSocket handler driving the relay service
   inbound/wasmjs    syscall/js bridge exposing the session to TypeScript
   outbound/replayfs replay files on disk
+  outbound/entropy  crypto/rand seeds and resume tokens
 client/             TypeScript canvas renderer + input handling
 ```
 
@@ -154,15 +155,16 @@ Upgrading to 512 MB adds about ₹100. Scaling to zero when idle (`auto_stop_mac
 
 ## 9. Running locally
 
-Requires Go 1.24+ and Node 20+.
+Requires Go 1.26+ and Node 20+.
 
 ```
-make test      # go vet + go test -race
-make client    # builds WASM + TS bundle into client/dist
+make test      # go vet (host + js/wasm) and go test -race ./...
+make client    # builds sim.wasm + TS bundle into client/dist
 make run       # relay on http://localhost:8080
+make smoke     # with the relay running: two headless WASM players, incl. a reconnect
 ```
 
-Open two tabs at `http://localhost:8080/?room=demo&players=2`.
+Open two tabs at `http://localhost:8080/?room=demo&players=2`. Add `&desync=50` to one tab to force a desync at tick 50 and see the report; open a third tab on the same room to spectate (late join fast-forward).
 
 ## License
 
