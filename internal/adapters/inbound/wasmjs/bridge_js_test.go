@@ -32,6 +32,9 @@ func TestBridgeSurvivesBadArguments(t *testing.T) {
 		{"issue", []any{42}},
 		{"issue", []any{"{not json"}},
 		{"issue", nil},
+		{"viewAs", nil},
+		{"viewAs", []any{"1"}},
+		{"viewAs", []any{0.5}},
 	}
 	for _, c := range cases {
 		got := lsw.Call(c.fn, c.args...)

@@ -133,6 +133,7 @@ type StateView struct {
 	Error    string       `json:"error,omitempty"`
 	RoomSize int          `json:"roomSize"`
 	Delay    int          `json:"delay"`
+	ViewAs   int          `json:"viewAs"` // whose fog the entities are filtered by; -1 = none
 }
 
 // DesyncView is the relay's report.
@@ -168,12 +169,29 @@ func viewer(s *session.Session) int {
 	return int(s.Slot())
 }
 
-// BuildState renders the session for the client. Enemy units and buildings
-// outside the local player's current vision are left out (fog of war); ore
-// and terrain are shown once explored.
-func BuildState(s *session.Session) StateView {
+// perspective is whose fog the view uses. Players always see their own;
+// a spectator may pick any player (viewAs) or -1 for everything.
+func perspective(s *session.Session, viewAs int) int {
+	if me := viewer(s); me >= 0 {
+		return me
+	}
+	if w := s.World(); w != nil && viewAs >= 0 && viewAs < len(w.Players) {
+		return viewAs
+	}
+	return -1
+}
+
+// BuildState renders the session from the default perspective.
+func BuildState(s *session.Session) StateView { return BuildStateAs(s, -1) }
+
+// BuildStateAs renders the session for the client. Enemy units and
+// buildings outside the perspective's current vision are left out (fog of
+// war); ore and terrain are shown once explored. viewAs only matters for
+// spectators. Other players' ore stays hidden from players only: a
+// spectator viewing as a player still sees every player's ore.
+func BuildStateAs(s *session.Session, viewAs int) StateView {
 	v := StateView{Phase: phaseName(s.State()), Slot: viewer(s), Token: s.Token(), Winner: -1,
-		Error: s.Err(), RoomSize: int(s.RoomSize()), Delay: s.Delay()}
+		Error: s.Err(), RoomSize: int(s.RoomSize()), Delay: s.Delay(), ViewAs: perspective(s, viewAs)}
 	if r := s.Desync(); r != nil {
 		v.Desync = &DesyncView{Tick: r.Tick, Lines: r.Lines}
 	}
@@ -201,13 +219,13 @@ func BuildState(s *session.Session) StateView {
 		v.Players = append(v.Players, PlayerView{Name: name, Ore: ore, Alive: p.Alive})
 	}
 	for _, e := range w.Entities {
-		fog := w.Fog.At(me, sim.TileOf(e.Pos))
+		fog := w.Fog.At(v.ViewAs, sim.TileOf(e.Pos))
 		switch {
 		case e.Owner == sim.Neutral:
 			if fog == sim.FogUnexplored {
 				continue
 			}
-		case int(e.Owner) != me && fog != sim.FogVisible:
+		case int(e.Owner) != v.ViewAs && fog != sim.FogVisible:
 			continue
 		}
 		st := sim.StatsOf(e.Kind)
@@ -236,12 +254,15 @@ func BuildMap(w *sim.World) MapView {
 }
 
 // Fog returns the local player's fog grid (all visible for spectators).
-func Fog(s *session.Session) []uint8 {
+func Fog(s *session.Session) []uint8 { return FogAs(s, -1) }
+
+// FogAs returns the fog grid for the chosen perspective.
+func FogAs(s *session.Session, viewAs int) []uint8 {
 	w := s.World()
 	if w == nil {
 		return nil
 	}
-	me := viewer(s)
+	me := perspective(s, viewAs)
 	if me < 0 || me >= len(w.Fog.Vis) {
 		out := make([]uint8, w.Grid.W*w.Grid.H)
 		for i := range out {
@@ -312,6 +333,7 @@ func (v StateView) AppendJSON(b []byte) []byte {
 	}
 	w.kint("roomSize", int64(v.RoomSize))
 	w.kint("delay", int64(v.Delay))
+	w.kint("viewAs", int64(v.ViewAs))
 	w.close('}')
 	return w.b
 }

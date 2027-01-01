@@ -101,3 +101,23 @@ func TestSecurityHeadersAndQZero(t *testing.T) {
 		t.Error("CSP allows inline or eval'd script")
 	}
 }
+
+// /index.html redirects to "./" without a gzip label, and a path with a
+// trailing slash is never answered from a .gz file.
+func TestIndexRedirectAndTrailingSlashSkipGzip(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "index.html"), []byte("<p>hi</p>"), 0o644)
+	os.WriteFile(filepath.Join(dir, "index.html.gz"), []byte("gzipped"), 0o644)
+	os.WriteFile(filepath.Join(dir, "sim.wasm"), []byte("plain"), 0o644)
+	os.WriteFile(filepath.Join(dir, "sim.wasm.gz"), []byte("gzipped"), 0o644)
+	h := New(dir)
+	for _, p := range []string{"/index.html", "/index.html/", "/sim.wasm/"} {
+		req := httptest.NewRequest("GET", p, nil)
+		req.Header.Set("Accept-Encoding", "gzip")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Header().Get("Content-Encoding") != "" || rec.Body.String() == "gzipped" {
+			t.Errorf("%s: code %d, encoding %q, body %q", p, rec.Code, rec.Header().Get("Content-Encoding"), rec.Body.String())
+		}
+	}
+}

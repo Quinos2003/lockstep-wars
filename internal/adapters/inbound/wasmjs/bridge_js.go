@@ -15,8 +15,9 @@ import (
 // is tested on the host. fmt and encoding/json are kept out (they double
 // the WASM size; see archtest), so text is built with strconv.
 type Bridge struct {
-	api   *API
-	funcs []js.Func
+	api    *API
+	viewAs int // spectator perspective, -1 = everything
+	funcs  []js.Func
 }
 
 // jsonString hands a hand-written JSON document to JS as a string.
@@ -144,7 +145,7 @@ func panicText(p any) string {
 // call fails, so each callback recovers and returns "internal error: ..."
 // as text, the same convention as the functions that report errors.
 func Install() *Bridge {
-	b := &Bridge{api: NewAPI()}
+	b := &Bridge{api: NewAPI(), viewAs: -1}
 	api := js.Global().Get("Object").New()
 	reg := func(name string, f func(args []js.Value) any) {
 		fn := js.FuncOf(func(this js.Value, args []js.Value) (out any) {
@@ -208,7 +209,16 @@ func Install() *Bridge {
 		}
 		return errText(b.api.Issue(c))
 	})
-	reg("state", func([]js.Value) any { return jsonString(BuildState(b.api.S).AppendJSON(nil)) })
+	reg("state", func([]js.Value) any { return jsonString(BuildStateAs(b.api.S, b.viewAs).AppendJSON(nil)) })
+	// viewAs(player) picks a spectator's perspective; -1 shows everything.
+	// Out-of-range values show everything; players always see their own.
+	reg("viewAs", func(a []js.Value) any {
+		if msg := badArgs(a, js.TypeNumber); msg != "" {
+			return msg
+		}
+		b.viewAs = a[0].Int()
+		return ""
+	})
 	reg("map", func([]js.Value) any {
 		if w := b.api.S.World(); w != nil {
 			return jsonString(BuildMap(w).AppendJSON(nil))
@@ -216,7 +226,7 @@ func Install() *Bridge {
 		return js.Null()
 	})
 	reg("fog", func([]js.Value) any {
-		f := Fog(b.api.S)
+		f := FogAs(b.api.S, b.viewAs)
 		if f == nil {
 			return js.Null()
 		}

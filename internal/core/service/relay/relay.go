@@ -17,7 +17,9 @@ package relay
 
 import (
 	"crypto/subtle"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"unicode"
 
@@ -303,16 +305,18 @@ type hashEntry struct {
 
 // RoomInfo is a read-only view used by adapters and tests.
 type RoomInfo struct {
-	ID               string
-	Size             int
-	Started          bool
-	Tick             uint32
-	Connected        int
-	Desynced         bool
-	DesyncAt         uint32
-	LateInputs       uint32
-	DroppedInputs    uint32
-	SnapshotRequests uint32
+	ID               string   `json:"id"`
+	Size             int      `json:"size"`
+	Started          bool     `json:"started"`
+	Tick             uint32   `json:"tick"`
+	Connected        int      `json:"connected"`
+	Players          []string `json:"players"`
+	Spectators       int      `json:"spectators"`
+	Desynced         bool     `json:"desynced"`
+	DesyncAt         uint32   `json:"desyncAt"`
+	LateInputs       uint32   `json:"lateInputs"`
+	DroppedInputs    uint32   `json:"droppedInputs"`
+	SnapshotRequests uint32   `json:"snapshotRequests"`
 }
 
 // Rooms lists rooms, for status pages and tests.
@@ -328,9 +332,11 @@ func (s *Service) Rooms() []RoomInfo {
 			}
 		}
 		out = append(out, RoomInfo{ID: r.id, Size: r.size, Started: r.started, Tick: r.nextTick,
-			Connected: c, Desynced: r.desynced, DesyncAt: r.desyncTick,
+			Connected: c, Players: r.seatNames(), Spectators: len(r.spectators),
+			Desynced: r.desynced, DesyncAt: r.desyncTick,
 			LateInputs: r.lateInputs, DroppedInputs: r.droppedInputs, SnapshotRequests: r.snapshotRequests})
 	}
+	slices.SortFunc(out, func(a, b RoomInfo) int { return strings.Compare(a.ID, b.ID) })
 	return out
 }
 
@@ -356,6 +362,17 @@ func (r *room) names() []string {
 	out := make([]string, len(r.slots))
 	for i, sl := range r.slots {
 		out[i] = sl.name
+	}
+	return out
+}
+
+// seatNames lists each seat's player name, "" for a seat nobody has taken.
+func (r *room) seatNames() []string {
+	out := make([]string, len(r.slots))
+	for i, sl := range r.slots {
+		if sl != nil {
+			out[i] = sl.name
+		}
 	}
 	return out
 }
