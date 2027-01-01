@@ -14,6 +14,7 @@ import (
 	"github.com/Quinos2003/lockstep-wars/internal/adapters/outbound/entropy"
 	"github.com/Quinos2003/lockstep-wars/internal/adapters/outbound/replayfs"
 	"github.com/Quinos2003/lockstep-wars/internal/core/domain/protocol"
+	"github.com/Quinos2003/lockstep-wars/internal/core/domain/sim"
 	"github.com/Quinos2003/lockstep-wars/internal/core/service/relay"
 )
 
@@ -68,7 +69,7 @@ func TestTwoClientsOverWebSocket(t *testing.T) {
 			t.Fatalf("start: %+v", st)
 		}
 	}
-	if err := a.Write(ctx, websocket.MessageBinary, protocol.Encode(protocol.Input{Tick: 3, Data: []byte{6, 0, 0}})); err != nil {
+	if err := a.Write(ctx, websocket.MessageBinary, protocol.Encode(protocol.Input{Tick: 3, Data: sim.Command{Kind: sim.CmdStop, Units: []sim.EntityID{1}}.Encode()})); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(50 * time.Millisecond) // let the relay read the input
