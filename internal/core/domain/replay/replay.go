@@ -97,6 +97,9 @@ func Decode(b []byte) (Replay, error) {
 		r.Names = append(r.Names, rd.Str())
 	}
 	nb := rd.U32()
+	if nb > protocol.MaxMatchTicks {
+		return Replay{}, ErrBadReplay // each bundle costs a tick to verify
+	}
 	for i := uint32(0); i < nb && rd.Err == nil; i++ {
 		bd := protocol.DecodeBundle(&rd)
 		if bd.Tick != i {
