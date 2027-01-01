@@ -5,6 +5,9 @@
 //
 // It does no I/O: frames come in through HandleFrame and go out through
 // TakeOutbox, so the same code runs in tests and inside WebAssembly.
+//
+// The relay must send Welcome, then Start, then any Catchup and Bundles.
+// Bundles or a Catchup before Start are rejected with ErrUnexpected.
 package session
 
 import (
@@ -16,8 +19,20 @@ import (
 )
 
 // snapshotRing is how many recent tick snapshots are kept for desync
-// reports. At 10 ticks/s this is 12.8 s of history.
-const snapshotRing = 128
+// reports: 3.2 s at 10 ticks/s. The relay requests a snapshot as soon as
+// hashes disagree, so a short ring is enough, and it bounds memory at the
+// population cap (about 677 KB a state). A request for a tick that has left
+// the ring gets no reply; the relay must not wait for one forever.
+const snapshotRing = 32
+
+// bundleWindow is how far past the next missing tick a bundle may be. It
+// bounds what a buggy or hostile relay can make the client hold.
+const bundleWindow = 2000
+
+// maxOutbox caps frames waiting for the host to call TakeOutbox. Past it
+// the oldest Hash frame is dropped first (the relay tolerates missing
+// hashes), then the oldest frame of any kind.
+const maxOutbox = 4096
 
 // State is where the session is in its lifecycle.
 type State uint8
@@ -31,9 +46,9 @@ const (
 
 // Options tune a session.
 type Options struct {
-	// InjectDesyncAt corrupts one entity right after this tick runs, to
-	// demo and test desync detection. Zero disables it.
-	InjectDesyncAt uint32
+	// DebugCorruptAtTick corrupts one entity right after this tick runs, to
+	// demo and test desync detection. Zero, the default, disables it.
+	DebugCorruptAtTick uint32
 }
 
 // Session is one client's lockstep state machine.
@@ -57,6 +72,7 @@ type Session struct {
 	errText    string
 	latestTick uint32 // highest bundle tick received
 	haveBundle bool
+	contig     uint32 // next tick with no bundle yet, from world.Tick on
 }
 
 type snapshot struct {
@@ -76,7 +92,19 @@ func (s *Session) Join(room, name string, players uint8, token string, spectate 
 	s.send(protocol.Hello{Room: room, Name: name, Players: players, Token: token, Spectate: spectate})
 }
 
-func (s *Session) send(m protocol.Message) { s.outbox = append(s.outbox, protocol.Encode(m)) }
+func (s *Session) send(m protocol.Message) {
+	if len(s.outbox) >= maxOutbox {
+		drop := 0
+		for i, f := range s.outbox {
+			if len(f) > 0 && protocol.Type(f[0]) == protocol.TypeHash {
+				drop = i
+				break
+			}
+		}
+		s.outbox = append(s.outbox[:drop], s.outbox[drop+1:]...)
+	}
+	s.outbox = append(s.outbox, protocol.Encode(m))
+}
 
 // TakeOutbox returns and clears the frames waiting to be sent.
 func (s *Session) TakeOutbox() [][]byte {
@@ -85,8 +113,18 @@ func (s *Session) TakeOutbox() [][]byte {
 	return out
 }
 
-// ErrUnexpected is returned for frames a client should never receive.
-var ErrUnexpected = errors.New("session: unexpected message")
+var (
+	// ErrUnexpected is returned for frames a client should never receive,
+	// or that arrive out of order.
+	ErrUnexpected = errors.New("session: unexpected message")
+	// ErrBadStart is returned for a Start with no players, or one that
+	// leaves this client's player slot without a player.
+	ErrBadStart = errors.New("session: bad start")
+	// ErrNotPlaying is returned by Issue outside a match or for spectators.
+	ErrNotPlaying = errors.New("session: not playing")
+	// ErrBadCommand is returned by Issue for a command the sim would drop.
+	ErrBadCommand = errors.New("session: invalid command")
+)
 
 // HandleFrame processes one frame from the relay.
 func (s *Session) HandleFrame(frame []byte) error {
@@ -105,16 +143,28 @@ func (s *Session) HandleFrame(frame []byte) error {
 			s.state = StateLobby
 		}
 	case protocol.Start:
+		if len(m.Names) == 0 || (s.slot != protocol.Spectator && int(s.slot) >= len(m.Names)) {
+			return ErrBadStart
+		}
 		s.seed = m.Seed
 		s.names = m.Names
 		s.world = sim.New(m.Seed, len(m.Names))
 		s.bundles = map[uint32]protocol.Bundle{}
-		s.snapshots = [snapshotRing]snapshot{}
+		for i := range s.snapshots {
+			s.snapshots[i].valid = false // keep the buffers for reuse
+		}
 		s.haveBundle = false
+		s.contig = 0
 		s.state = StatePlaying
 	case protocol.Bundle:
+		if s.world == nil {
+			return ErrUnexpected
+		}
 		s.addBundle(m)
 	case protocol.Catchup:
+		if s.world == nil {
+			return ErrUnexpected
+		}
 		for _, b := range m.Bundles {
 			s.addBundle(b)
 		}
@@ -135,24 +185,51 @@ func (s *Session) HandleFrame(frame []byte) error {
 }
 
 func (s *Session) addBundle(b protocol.Bundle) {
-	if s.world == nil || b.Tick < s.world.Tick {
+	if b.Tick < s.world.Tick {
 		return // already executed
 	}
+	if b.Tick >= protocol.MaxMatchTicks || b.Tick >= s.contig+bundleWindow {
+		return // too far ahead to be a real bundle; do not hold it
+	}
 	s.bundles[b.Tick] = b
+	for {
+		if _, ok := s.bundles[s.contig]; !ok {
+			break
+		}
+		s.contig++
+	}
 	if !s.haveBundle || b.Tick > s.latestTick {
 		s.latestTick = b.Tick
 		s.haveBundle = true
 	}
 }
 
-// Issue schedules a local command for the tick input-delay ticks ahead of
-// the next tick to execute. Spectators cannot issue commands.
-func (s *Session) Issue(c sim.Command) {
+// Issue schedules a local command input-delay ticks past the relay's
+// frontier: the next tick to run, or one past the newest bundle received if
+// that is later. A client that has fallen behind (background tab, slow
+// device, reconnect) therefore still sends for a tick the relay has not
+// closed. It returns ErrNotPlaying outside a match or for spectators, and
+// ErrBadCommand for a command the sim would drop, so the caller knows it
+// did not happen.
+func (s *Session) Issue(c sim.Command) error {
 	if s.world == nil || s.slot == protocol.Spectator || s.state != StatePlaying {
-		return
+		return ErrNotPlaying
 	}
-	s.send(protocol.Input{Tick: s.world.Tick + s.delay, Seq: s.nextSeq, Data: c.Encode()})
+	data := c.Encode()
+	if _, err := sim.DecodeCommand(data); err != nil {
+		return ErrBadCommand
+	}
+	s.send(protocol.Input{Tick: s.frontier() + s.delay, Seq: s.nextSeq, Data: data})
 	s.nextSeq++
+	return nil
+}
+
+func (s *Session) frontier() uint32 {
+	next := s.world.Tick
+	if s.haveBundle && s.latestTick+1 > next {
+		next = s.latestTick + 1
+	}
+	return next
 }
 
 // Advance executes up to max ticks for which bundles are present and
@@ -170,11 +247,13 @@ func (s *Session) Advance(max int) int {
 		delete(s.bundles, s.world.Tick)
 		tick := s.world.Tick
 		s.world.Step(replay.Inputs(b))
-		if s.opts.InjectDesyncAt != 0 && tick == s.opts.InjectDesyncAt && len(s.world.Entities) > 0 {
+		if s.opts.DebugCorruptAtTick != 0 && tick == s.opts.DebugCorruptAtTick && len(s.world.Entities) > 0 {
 			s.world.Entities[0].HP-- // deliberate divergence for the demo
 		}
-		state := s.world.EncodeState()
-		s.snapshots[tick%snapshotRing] = snapshot{tick: tick, valid: true, data: state}
+		slot := &s.snapshots[tick%snapshotRing]
+		slot.data = s.world.AppendState(slot.data[:0]) // reuse the slot's buffer
+		slot.tick, slot.valid = tick, true
+		state := slot.data
 		if s.slot != protocol.Spectator {
 			s.send(protocol.Hash{Tick: tick, Hash: sim.HashBytes(state)})
 		}
