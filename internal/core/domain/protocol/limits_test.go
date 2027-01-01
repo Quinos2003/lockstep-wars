@@ -138,7 +138,7 @@ func TestHourLongCatchup(t *testing.T) {
 func TestLimitValues(t *testing.T) {
 	got := []int{MaxCommandBytes, MaxNameLen, MaxNameBytes, MaxTokenLen, MaxTextLen, MaxDesyncLines,
 		MaxPlayers, MaxInputsPerPlayerPerTick, MaxBundleInputs, MaxSnapshotBytes, MaxFrameBytes, MaxMatchTicks}
-	want := []int{1024, 32, 128, 64, 1024, 256, 6, 8, 48, 1 << 20, 1<<20 + 1024, 108000}
+	want := []int{272, 32, 128, 64, 1024, 256, 6, 8, 48, 1 << 20, 1<<20 + 1024, 108000}
 	for i := range want {
 		if got[i] != want[i] {
 			t.Errorf("limit %d is %d, pinned at %d", i, got[i], want[i])

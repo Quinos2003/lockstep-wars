@@ -35,7 +35,9 @@ const Spectator uint8 = 255
 // encoders panic on counts their wire type cannot hold, which these limits
 // keep unreachable.
 const (
-	MaxCommandBytes = 1024
+	// MaxCommandBytes is the largest command the sim accepts: kind, unit
+	// count, MaxCmdUnits unit IDs, target, x, y and build kind.
+	MaxCommandBytes = 1 + 2 + 64*4 + 4 + 4 + 4 + 1
 	// MaxNameLen is the longest room or player name, in characters, after
 	// the relay cleans it. MaxNameBytes allows for multi-byte UTF-8.
 	MaxNameLen   = 32
