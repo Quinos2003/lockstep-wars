@@ -1,14 +1,25 @@
-// Package relay is the server side of the lockstep protocol. It never runs
-// the simulation. It groups players into rooms, closes one tick per Tick()
-// call by broadcasting the ordered inputs for it, keeps the input log for
-// reconnects, late joins and replays, and compares state hashes to detect
-// desyncs.
+// Package relay is the server side of the lockstep protocol. It groups
+// players into rooms, closes one tick per Tick() call by broadcasting the
+// ordered inputs for it, keeps the input log for reconnects, late joins and
+// replays, and compares state hashes to detect desyncs.
+//
+// The relay does not run the game for anyone. It runs the sim in two narrow
+// places only: DecodeCommand to refuse commands no client would accept, and
+// a background sealer per room that replays the log to compute the replay
+// file's checkpoint hashes. The sealer runs off the service lock and
+// recovers from panics, so a sim bug costs one replay, not the process.
+//
+// Limits it leaves to the transport adapter: per-IP connection counts (an
+// unstarted room lives while one peer stays connected, so idle connections
+// could fill MaxRooms) and a send queue sized in bytes to hold at least one
+// full Catchup.
 package relay
 
 import (
 	"crypto/subtle"
 	"strconv"
 	"sync"
+	"unicode"
 
 	"github.com/Quinos2003/lockstep-wars/internal/core/domain/protocol"
 	"github.com/Quinos2003/lockstep-wars/internal/core/domain/replay"
@@ -30,6 +41,7 @@ type Config struct {
 	MaxRooms         int
 	MaxSpectators    int    // per room
 	MaxMatchTicks    uint32 // bounds the input log; the match ends at this length
+	MaxLogBytes      int    // bounds the input log's size; the match ends past it
 
 	// SnapshotWait is how many ticks the relay waits for desync snapshots
 	// before reporting with what it has. A client whose snapshot ring no
@@ -41,7 +53,7 @@ type Config struct {
 func DefaultConfig() Config {
 	return Config{InputDelay: 3, TickRate: sim.TickRate, MaxAhead: 50, HashWindow: 200, IdleTicks: 300,
 		MaxInputsPerTick: 16, MaxRooms: 256, MaxSpectators: 16, MaxMatchTicks: 2 * 60 * 60 * sim.TickRate,
-		SnapshotWait: 5 * sim.TickRate}
+		MaxLogBytes: 16 << 20, SnapshotWait: 5 * sim.TickRate}
 }
 
 // Service is the relay. It is safe for concurrent use.
@@ -53,7 +65,7 @@ type Service struct {
 	entropy ports.Entropy
 	rooms   map[string]*room
 	peers   map[ports.Peer]*member
-	saves   sync.WaitGroup // replay saves running outside the lock
+	saves   sync.WaitGroup // replay saves and background sealing, outside the lock
 }
 
 // New builds a relay service.
@@ -95,38 +107,119 @@ type room struct {
 	idle       uint32
 	closed     bool
 
-	lateInputs    uint32 // inputs for a closed tick, moved to the next open one
-	droppedInputs uint32 // inputs over a per-tick cap
+	lateInputs       uint32 // inputs for a closed tick, moved to the next open one
+	droppedInputs    uint32 // inputs over a cap, or commands the sim would drop
+	snapshotRequests uint32 // hash mismatches that asked clients for snapshots
+	logBytes         int    // encoded size of the input log so far
 
 	seal *sealer
 }
 
-// sealer replays a room's log through a private world, only as far as it
-// has grown since the last call, to produce the replay checkpoints. The
-// relay otherwise never runs the sim; this runs outside the service lock.
+// sealEvery is how often, in ticks, the relay lets the sealer catch up in
+// the background, so closing a long match costs only the last stretch.
+const sealEvery = 600
+
+// sealer replays a room's log through a private world to compute the
+// replay checkpoints. Tick feeds it each closed bundle under the service
+// lock (an append); advance steps the world over what it was fed, off the
+// lock, in the background every sealEvery ticks and once more at close.
 type sealer struct {
-	mu    sync.Mutex
-	seed  uint64
-	names int
-	w     *sim.World
-	cps   []uint64
+	qmu   sync.Mutex
+	queue []protocol.Bundle // fed but not yet stepped
+	fed   int               // bundles fed so far
+
+	wmu    sync.Mutex
+	seed   uint64
+	names  int
+	w      *sim.World
+	cps    []uint64
+	recent [replay.CheckpointEvery]uint64 // hash after each of the last ticks
+	broken bool                           // the sim panicked; no replay
 }
 
-func (z *sealer) sealed(rep replay.Replay) replay.Replay {
-	z.mu.Lock()
-	defer z.mu.Unlock()
+func (z *sealer) feed(b protocol.Bundle) {
+	z.qmu.Lock()
+	z.queue = append(z.queue, b)
+	z.fed++
+	z.qmu.Unlock()
+}
+
+// advance steps the world over every fed bundle. The caller holds wmu. A
+// panic in the sim marks the sealer broken instead of killing the relay.
+func (z *sealer) advance(log ports.Logger) {
+	defer func() {
+		if p := recover(); p != nil {
+			z.broken = true
+			log.Printf("replay sealer: sim panicked, replay will not be saved: %v", p)
+		}
+	}()
+	if z.broken {
+		return
+	}
 	if z.w == nil {
 		z.w = sim.New(z.seed, z.names)
 	}
-	for int(z.w.Tick) < len(rep.Bundles) {
-		z.w.Step(replay.Inputs(rep.Bundles[z.w.Tick]))
+	for {
+		z.qmu.Lock()
+		if len(z.queue) == 0 {
+			z.queue = nil
+			z.qmu.Unlock()
+			return
+		}
+		b := z.queue[0]
+		z.queue = z.queue[1:]
+		z.qmu.Unlock()
+		z.w.Step(replay.Inputs(b))
+		h := z.w.Hash()
+		z.recent[z.w.Tick%replay.CheckpointEvery] = h
 		if z.w.Tick%replay.CheckpointEvery == 0 {
-			z.cps = append(z.cps, z.w.Hash())
+			z.cps = append(z.cps, h)
 		}
 	}
-	rep.Checkpoints = append([]uint64(nil), z.cps...)
-	rep.Final = z.w.Hash()
-	return rep
+}
+
+// background advances the sealer unless an advance is already running.
+func (z *sealer) background(log ports.Logger) {
+	if !z.wmu.TryLock() {
+		return
+	}
+	defer z.wmu.Unlock()
+	z.advance(log)
+}
+
+// sealed returns rep with the checkpoints and final hash for its bundles,
+// or false if the sim panicked. rep must be a prefix of what was fed.
+func (z *sealer) sealed(rep replay.Replay, log ports.Logger) (replay.Replay, bool) {
+	z.wmu.Lock()
+	defer z.wmu.Unlock()
+	z.advance(log)
+	n := len(rep.Bundles)
+	if z.broken || n > int(z.w.Tick) {
+		return replay.Replay{}, false
+	}
+	if int(z.w.Tick)-n >= replay.CheckpointEvery {
+		// The background went well past this snapshot of the log (it can
+		// only be a tick or two); seal it from scratch instead.
+		return sealFresh(rep, log)
+	}
+	rep.Checkpoints = append([]uint64(nil), z.cps[:n/replay.CheckpointEvery]...)
+	if n == 0 {
+		rep.Final = sim.New(z.seed, z.names).Hash()
+	} else {
+		rep.Final = z.recent[uint32(n)%replay.CheckpointEvery]
+	}
+	return rep, true
+}
+
+func sealFresh(rep replay.Replay, log ports.Logger) (out replay.Replay, ok bool) {
+	defer func() {
+		if p := recover(); p != nil {
+			log.Printf("replay sealer: sim panicked, replay will not be saved: %v", p)
+			out, ok = replay.Replay{}, false
+		}
+	}()
+	rep.Seal()
+	return rep, true
 }
 
 type hashEntry struct {
@@ -136,15 +229,16 @@ type hashEntry struct {
 
 // RoomInfo is a read-only view used by adapters and tests.
 type RoomInfo struct {
-	ID            string
-	Size          int
-	Started       bool
-	Tick          uint32
-	Connected     int
-	Desynced      bool
-	DesyncAt      uint32
-	LateInputs    uint32
-	DroppedInputs uint32
+	ID               string
+	Size             int
+	Started          bool
+	Tick             uint32
+	Connected        int
+	Desynced         bool
+	DesyncAt         uint32
+	LateInputs       uint32
+	DroppedInputs    uint32
+	SnapshotRequests uint32
 }
 
 // Rooms lists rooms, for status pages and tests.
@@ -155,13 +249,13 @@ func (s *Service) Rooms() []RoomInfo {
 	for _, r := range s.rooms {
 		c := 0
 		for _, sl := range r.slots {
-			if sl.connected {
+			if sl != nil && sl.connected {
 				c++
 			}
 		}
 		out = append(out, RoomInfo{ID: r.id, Size: r.size, Started: r.started, Tick: r.nextTick,
 			Connected: c, Desynced: r.desynced, DesyncAt: r.desyncTick,
-			LateInputs: r.lateInputs, DroppedInputs: r.droppedInputs})
+			LateInputs: r.lateInputs, DroppedInputs: r.droppedInputs, SnapshotRequests: r.snapshotRequests})
 	}
 	return out
 }
@@ -175,7 +269,7 @@ func send(p ports.Peer, m protocol.Message) {
 func (r *room) broadcast(m protocol.Message) {
 	frame := protocol.Encode(m)
 	for _, sl := range r.slots {
-		if sl.connected {
+		if sl != nil && sl.connected {
 			_ = sl.peer.Send(frame)
 		}
 	}
@@ -245,6 +339,9 @@ func (s *Service) newToken() string {
 func tokenSlot(r *room, token string) int {
 	found := -1
 	for i, sl := range r.slots {
+		if sl == nil {
+			continue // a free seat before the match starts
+		}
 		if subtle.ConstantTimeCompare([]byte(sl.token), []byte(token)) == 1 && found < 0 {
 			found = i
 		}
@@ -252,16 +349,28 @@ func tokenSlot(r *room, token string) int {
 	return found
 }
 
-// cleanName keeps printable characters only, so names are safe to show.
+// cleanName keeps printable characters only, so names are safe to show:
+// control characters and format characters (bidi overrides, zero-width
+// joiners and marks) are dropped, runs of spaces collapse to one, and the
+// result is trimmed and capped at MaxNameLen runes.
 func cleanName(n string) string {
 	out := make([]rune, 0, len(n))
 	for _, r := range n {
-		if r >= 0x20 && r != 0x7f && !(r >= 0x80 && r < 0xa0) {
-			out = append(out, r)
+		if unicode.IsSpace(r) {
+			if len(out) == 0 || out[len(out)-1] == ' ' {
+				continue
+			}
+			r = ' '
+		} else if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) || unicode.Is(unicode.Cf, r) {
+			continue
 		}
+		out = append(out, r)
 		if len(out) == protocol.MaxNameLen {
 			break
 		}
+	}
+	for len(out) > 0 && out[len(out)-1] == ' ' {
+		out = out[:len(out)-1]
 	}
 	return string(out)
 }
@@ -288,8 +397,9 @@ func (s *Service) hello(p ports.Peer, h protocol.Hello) {
 		if size > sim.MaxPlayers {
 			size = sim.MaxPlayers
 		}
-		r = &room{id: h.Room, size: size, pending: map[uint32][]protocol.BundleInput{},
-			hashes: map[uint32][]hashEntry{}, snapshots: map[uint8][]byte{}}
+		r = &room{id: h.Room, size: size, slots: make([]*slotState, size),
+			pending: map[uint32][]protocol.BundleInput{},
+			hashes:  map[uint32][]hashEntry{}, snapshots: map[uint8][]byte{}}
 		s.rooms[h.Room] = r
 	}
 
@@ -313,7 +423,8 @@ func (s *Service) hello(p ports.Peer, h protocol.Hello) {
 	}
 
 	// Spectate when asked, or when there is no free seat.
-	if h.Spectate || r.started || len(r.slots) >= r.size {
+	seat := r.freeSeat()
+	if h.Spectate || r.started || seat < 0 {
 		if len(r.spectators) >= s.cfg.MaxSpectators {
 			send(p, protocol.Error{Text: errRoomFull})
 			return
@@ -329,14 +440,14 @@ func (s *Service) hello(p ports.Peer, h protocol.Hello) {
 	}
 
 	if name == "" {
-		name = "player " + strconv.Itoa(len(r.slots)+1)
+		name = "player " + strconv.Itoa(seat+1)
 	}
 	sl := &slotState{name: name, token: s.newToken(), peer: p, connected: true}
-	r.slots = append(r.slots, sl)
-	slot := uint8(len(r.slots) - 1)
+	r.slots[seat] = sl
+	slot := uint8(seat)
 	s.peers[p] = &member{room: r, slot: slot}
 	s.welcome(p, r, slot, sl.token)
-	if len(r.slots) == r.size {
+	if r.freeSeat() < 0 {
 		r.started = true
 		r.seed = s.entropy.Uint64()
 		r.seal = &sealer{seed: r.seed, names: r.size}
@@ -422,6 +533,12 @@ func (s *Service) input(p ports.Peer, in protocol.Input) {
 		r.droppedInputs++
 		return
 	}
+	// Store and broadcast only commands the sim accepts: garbage would cost
+	// log memory and every client's bandwidth, then be dropped anyway.
+	if _, err := sim.DecodeCommand(in.Data); err != nil {
+		r.droppedInputs++
+		return
+	}
 	sl.inputs++
 	r.pending[tick] = append(r.pending[tick], protocol.BundleInput{Player: m.slot, Seq: sl.nextSeq, Data: in.Data})
 	sl.nextSeq++
@@ -453,9 +570,28 @@ func (s *Service) Tick() {
 		}
 		b := protocol.Bundle{Tick: r.nextTick, Inputs: r.pending[r.nextTick]}
 		delete(r.pending, r.nextTick)
+		r.logBytes += 6
+		for _, in := range b.Inputs {
+			r.logBytes += 9 + len(in.Data)
+		}
+		if r.logBytes > s.cfg.MaxLogBytes {
+			r.broadcast(protocol.Error{Text: errMatchLength})
+			s.closeRoom(r)
+			delete(s.rooms, id)
+			continue
+		}
 		r.log = append(r.log, b)
+		r.seal.feed(b)
 		r.broadcast(b)
 		r.nextTick++
+		if r.nextTick%sealEvery == 0 {
+			z := r.seal
+			s.saves.Add(1)
+			go func() {
+				defer s.saves.Done()
+				z.background(s.log)
+			}()
+		}
 		if old := r.nextTick - 1; old >= s.cfg.HashWindow {
 			delete(r.hashes, old-s.cfg.HashWindow)
 		}
@@ -470,11 +606,22 @@ func (s *Service) Tick() {
 
 func (r *room) anyConnected() bool {
 	for _, sl := range r.slots {
-		if sl.connected {
+		if sl != nil && sl.connected {
 			return true
 		}
 	}
 	return false
+}
+
+// freeSeat returns the lowest free seat before the match starts, or -1.
+// Seats never move, so a Welcome's slot stays true after others leave.
+func (r *room) freeSeat() int {
+	for i, sl := range r.slots {
+		if sl == nil {
+			return i
+		}
+	}
+	return -1
 }
 
 func (s *Service) hash(p ports.Peer, h protocol.Hash) {
@@ -505,6 +652,7 @@ func (s *Service) hash(p ports.Peer, h protocol.Hash) {
 		return
 	}
 	r.desynced = true
+	r.snapshotRequests++
 	r.desyncTick = h.Tick
 	r.snapshots = map[uint8][]byte{}
 	r.snapUntil = r.nextTick + s.cfg.SnapshotWait
@@ -630,13 +778,9 @@ func (s *Service) Disconnect(p ports.Peer) {
 		sl.peer = nil
 		s.log.Printf("room %s: slot %d disconnected at tick %d", r.id, m.slot, r.nextTick)
 		if !r.started {
-			// before start a seat can simply be freed
-			r.slots = append(r.slots[:m.slot], r.slots[m.slot+1:]...)
-			for _, mm := range s.peers {
-				if mm.room == r && mm.slot != protocol.Spectator && mm.slot > m.slot {
-					mm.slot--
-				}
-			}
+			// Before the start the seat is freed for the next joiner. The
+			// others keep their seats, so no Welcome goes stale.
+			r.slots[m.slot] = nil
 		}
 	}
 }
@@ -653,7 +797,7 @@ func (s *Service) Replay(roomID string) (replay.Replay, bool) {
 	}
 	rep, z := r.replay(s.cfg.TickRate), r.seal
 	s.mu.Unlock()
-	return z.sealed(rep), true
+	return z.sealed(rep, s.log)
 }
 
 func (r *room) replay(rate uint8) replay.Replay {
@@ -676,7 +820,12 @@ func (s *Service) closeRoom(r *room) {
 	s.saves.Add(1)
 	go func() {
 		defer s.saves.Done()
-		if err := s.store.Save(name, z.sealed(rep).Encode()); err != nil {
+		sealed, ok := z.sealed(rep, s.log)
+		if !ok {
+			s.log.Printf("room %s: replay not saved: it could not be sealed", id)
+			return
+		}
+		if err := s.store.Save(name, sealed.Encode()); err != nil {
 			s.log.Printf("room %s: saving replay failed: %v", id, err)
 			return
 		}
