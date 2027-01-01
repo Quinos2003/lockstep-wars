@@ -34,7 +34,12 @@ export class Net {
       const p = this.params;
       // A fresh session each connection: on reconnect the relay replies with
       // Start + Catchup and the session fast-forwards from tick 0.
-      window.lsw.join(p.room, p.name, p.players, token, p.spectate, p.desyncAt);
+      const err = window.lsw.join(p.room, p.name, p.players, token, p.spectate, p.desyncAt);
+      if (err) {
+        this.status = "join rejected: " + err;
+        this.onStatus();
+        return;
+      }
       this.flush();
     };
     ws.onmessage = (ev: MessageEvent<ArrayBuffer>) => {

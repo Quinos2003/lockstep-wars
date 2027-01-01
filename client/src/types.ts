@@ -57,9 +57,13 @@ export interface CommandJSON {
 }
 
 export interface LSW {
-  join(room: string, name: string, players: number, token: string, spectate: boolean, desyncAt: number): void;
+  // join, onFrame, issue: "" on success, else error text (bad arguments
+  // included; the bridge never throws).
+  join(room: string, name: string, players: number, token: string, spectate: boolean, desyncAt: number): string;
   onFrame(frame: Uint8Array): string;
   takeOutbox(): Uint8Array<ArrayBuffer>[];
+  // advance runs at most 50 ticks per call (the bridge clamps it), so a long
+  // catch-up is spread over many calls.
   advance(max: number): number;
   issue(cmd: string): string;
   state(): string;
