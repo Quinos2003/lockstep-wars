@@ -1,0 +1,258 @@
+package wasmjs
+
+import (
+	"encoding/json"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/Quinos2003/lockstep-wars/internal/core/domain/protocol"
+	"github.com/Quinos2003/lockstep-wars/internal/core/domain/sim"
+	"github.com/Quinos2003/lockstep-wars/internal/core/service/session"
+)
+
+func TestParseCommand(t *testing.T) {
+	c, err := ParseCommand(`{"kind":"build","units":[4],"x":10,"y":12,"build":"foundry"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Kind != sim.CmdBuild || c.Units[0] != 4 || c.X != 10 || c.Build != sim.KindFoundry {
+		t.Fatalf("%+v", c)
+	}
+	for _, bad := range []string{`{"kind":"fly"}`, `{"kind":"train","build":"dragon"}`, `nope`} {
+		if _, err := ParseCommand(bad); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+}
+
+func playing(t *testing.T, slot uint8) *session.Session {
+	s := session.New(session.Options{})
+	for _, m := range []protocol.Message{
+		protocol.Welcome{Slot: slot, Token: "x", InputDelay: 3, TickRate: 10, Players: 2},
+		protocol.Start{Seed: 3, Names: []string{"a", "b"}},
+	} {
+		if err := s.HandleFrame(protocol.Encode(m)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return s
+}
+
+func TestStateHidesEnemiesInFog(t *testing.T) {
+	s := playing(t, 0)
+	v := BuildState(s)
+	if v.Phase != "playing" || len(v.Players) != 2 {
+		t.Fatalf("%+v", v)
+	}
+	for _, e := range v.Entities {
+		if e.Owner == 1 {
+			t.Fatal("enemy visible through fog at start")
+		}
+	}
+	spec := BuildState(playing(t, protocol.Spectator))
+	enemies := 0
+	for _, e := range spec.Entities {
+		if e.Owner == 1 {
+			enemies++
+		}
+	}
+	if enemies == 0 {
+		t.Fatal("spectator should see every player")
+	}
+	if _, err := json.Marshal(v); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := json.Marshal(BuildMap(s.World()))
+	if len(m) < sim.MapSize*sim.MapSize {
+		t.Fatal("terrain not encoded as a number array")
+	}
+}
+
+func TestParseCommandsChunksLargeSelections(t *testing.T) {
+	units := make([]string, 150)
+	for i := range units {
+		units[i] = strconv.Itoa(i + 1)
+	}
+	cmds, err := ParseCommands(`{"kind":"move","units":[` + strings.Join(units, ",") + `],"x":3,"y":4}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cmds) != 3 || len(cmds[0].Units) != 64 || len(cmds[1].Units) != 64 || len(cmds[2].Units) != 22 {
+		t.Fatalf("chunks %d", len(cmds))
+	}
+	if cmds[2].Units[21] != 150 || cmds[1].X != 3 || cmds[2].Y != 4 {
+		t.Fatal("chunk contents wrong")
+	}
+}
+
+func TestAPIIssueSendsEveryChunk(t *testing.T) {
+	a := &API{S: playing(t, 0)}
+	a.S.TakeOutbox()
+	units := make([]string, 150)
+	for i := range units {
+		units[i] = strconv.Itoa(i + 1)
+	}
+	if err := a.Issue(`{"kind":"stop","units":[` + strings.Join(units, ",") + `]}`); err != nil {
+		t.Fatal(err)
+	}
+	var sizes []int
+	for _, f := range a.S.TakeOutbox() {
+		m, _ := protocol.Decode(f)
+		in := m.(protocol.Input)
+		c, err := sim.DecodeCommand(in.Data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sizes = append(sizes, len(c.Units))
+	}
+	if len(sizes) != 3 || sizes[0] != 64 || sizes[1] != 64 || sizes[2] != 22 {
+		t.Fatalf("inputs with %v units", sizes)
+	}
+	if err := a.Issue(`{"kind":"stop","units":[]}`); err == nil {
+		t.Fatal("an order with no units was not reported")
+	}
+}
+
+func TestAPIJoinChecksRanges(t *testing.T) {
+	a := NewAPI()
+	bad := []struct {
+		players, corrupt int
+		room, token      string
+	}{
+		{-1, 0, "r", ""}, {sim.MaxPlayers + 1, 0, "r", ""}, {2, -1, "r", ""},
+		{2, protocol.MaxMatchTicks, "r", ""}, {2, 0, strings.Repeat("r", protocol.MaxNameBytes+1), ""},
+		{2, 0, "r", strings.Repeat("t", protocol.MaxTokenLen+1)},
+	}
+	for _, b := range bad {
+		if err := a.Join(b.room, "n", b.players, b.token, false, b.corrupt); err != ErrBadArgs {
+			t.Errorf("join %+v: err %v", b, err)
+		}
+	}
+	if err := a.Join("r", "n", 2, "", false, 0); err != nil || len(a.S.TakeOutbox()) != 1 {
+		t.Fatalf("valid join: %v", err)
+	}
+}
+
+func TestAPIAdvanceIsClamped(t *testing.T) {
+	a := &API{S: playing(t, 0)}
+	for i := uint32(0); i < 200; i++ {
+		if err := a.S.HandleFrame(protocol.Encode(protocol.Bundle{Tick: i})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := a.Advance(1000); n != MaxAdvancePerCall {
+		t.Fatalf("ran %d ticks in one call", n)
+	}
+	if n := a.Advance(-5); n != 0 {
+		t.Fatalf("negative max ran %d", n)
+	}
+}
+
+// TestStateView covers the view rules one by one.
+func TestStateView(t *testing.T) {
+	// Phase names for each session state.
+	s := session.New(session.Options{})
+	if v := BuildState(s); v.Phase != "connecting" || v.Slot != -1 || v.Winner != -1 || v.Hash != "" {
+		t.Fatalf("fresh: %+v", v)
+	}
+	_ = s.HandleFrame(protocol.Encode(protocol.Welcome{Slot: 0, Players: 2}))
+	if BuildState(s).Phase != "lobby" {
+		t.Fatal("lobby phase")
+	}
+	_ = s.HandleFrame(protocol.Encode(protocol.Start{Seed: 3, Names: []string{"a", "b"}}))
+	v := BuildState(s)
+	if v.Phase != "playing" || v.Slot != 0 || v.RoomSize != 2 {
+		t.Fatalf("playing: %+v", v)
+	}
+	// Other players' ore is hidden from a player, shown to spectators.
+	if v.Players[0].Ore != sim.StartOre || v.Players[1].Ore != -1 {
+		t.Fatalf("ore %+v", v.Players)
+	}
+	if spec := BuildState(playing(t, protocol.Spectator)); spec.Players[1].Ore != sim.StartOre {
+		t.Fatal("spectator ore hidden")
+	}
+	// Hash comes from the last executed tick.
+	_ = s.HandleFrame(protocol.Encode(protocol.Bundle{Tick: 0}))
+	s.Advance(1)
+	if v := BuildState(s); v.Hash != strconv.FormatUint(s.World().Hash(), 16) {
+		t.Fatalf("hash %s", v.Hash)
+	}
+	// Own entities always shown; enemies only where visible; ore once
+	// explored.
+	w := s.World()
+	var myHub, enemyHub, farOre *sim.Entity
+	for _, e := range w.Entities {
+		switch {
+		case e.Owner == 0 && e.Kind == sim.KindHub:
+			myHub = e
+		case e.Owner == 1 && e.Kind == sim.KindHub:
+			enemyHub = e
+		case e.Kind == sim.KindOre && w.Fog.At(0, sim.TileOf(e.Pos)) == sim.FogUnexplored:
+			farOre = e
+		}
+	}
+	shown := func(id sim.EntityID) bool {
+		for _, e := range BuildState(s).Entities {
+			if e.ID == uint32(id) {
+				return true
+			}
+		}
+		return false
+	}
+	if !shown(myHub.ID) || shown(enemyHub.ID) || farOre == nil || shown(farOre.ID) {
+		t.Fatal("visibility rules broken at start")
+	}
+	// Explored but not visible: ore shows, an enemy does not.
+	t0 := sim.TileOf(enemyHub.Pos)
+	w.Fog.Vis[0][t0.Y*w.Grid.W+t0.X] = sim.FogExplored
+	to := sim.TileOf(farOre.Pos)
+	w.Fog.Vis[0][to.Y*w.Grid.W+to.X] = sim.FogExplored
+	if shown(enemyHub.ID) || !shown(farOre.ID) {
+		t.Fatal("explored-tile rules broken")
+	}
+	w.Fog.Vis[0][t0.Y*w.Grid.W+t0.X] = sim.FogVisible
+	if !shown(enemyHub.ID) {
+		t.Fatal("visible enemy hidden")
+	}
+	// Training progress as a percentage.
+	myHub.Queue = []sim.Kind{sim.KindDrone}
+	myHub.QueueProgress = sim.StatsOf(sim.KindDrone).TrainTicks / 4
+	for _, e := range BuildState(s).Entities {
+		if e.ID == uint32(myHub.ID) && (e.QueuePct != 25 || e.Queue != 1) {
+			t.Fatalf("queue %d pct %d", e.Queue, e.QueuePct)
+		}
+	}
+	// Winner and desync report.
+	w.Players[1].Alive = false
+	_ = s.HandleFrame(protocol.Encode(protocol.DesyncReport{Tick: 7, Lines: []string{"x"}}))
+	if v := BuildState(s); v.Winner != 0 || v.Desync == nil || v.Desync.Tick != 7 || v.Desync.Lines[0] != "x" {
+		t.Fatalf("winner %d desync %+v", v.Winner, v.Desync)
+	}
+	// Failed phase and error text.
+	_ = s.HandleFrame(protocol.Encode(protocol.Error{Text: "gone"}))
+	if v := BuildState(s); v.Phase != "failed" || v.Error != "gone" {
+		t.Fatalf("failed: %+v", v)
+	}
+}
+
+func TestFogAndMap(t *testing.T) {
+	if Fog(session.New(session.Options{})) != nil {
+		t.Fatal("fog before start")
+	}
+	p := playing(t, 0)
+	f := Fog(p)
+	if len(f) != sim.MapSize*sim.MapSize || &f[0] != &p.World().Fog.Vis[0][0] {
+		t.Fatal("player fog is not their own grid")
+	}
+	spec := Fog(playing(t, protocol.Spectator))
+	for _, v := range spec {
+		if v != sim.FogVisible {
+			t.Fatal("spectator fog not all visible")
+		}
+	}
+	m := BuildMap(p.World())
+	if m.W != sim.MapSize || m.H != sim.MapSize || len(m.Terrain) != sim.MapSize*sim.MapSize {
+		t.Fatalf("map %dx%d with %d tiles", m.W, m.H, len(m.Terrain))
+	}
+}

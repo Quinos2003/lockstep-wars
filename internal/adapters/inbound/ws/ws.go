@@ -280,6 +280,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return
 		}
+		if first && !isHello(typ, data) {
+			// Only a Hello opens a session; anything else is not a client.
+			_ = wc.Close(websocket.StatusPolicyViolation, "expected hello")
+			return
+		}
 		c.afterRead(data)
 		if !limit.allow(time.Now()) {
 			_ = wc.Close(websocket.StatusPolicyViolation, "rate limit")
@@ -290,6 +295,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		h.Relay.HandleFrame(c, data)
 	}
+}
+
+func isHello(typ websocket.MessageType, data []byte) bool {
+	if typ != websocket.MessageBinary {
+		return false
+	}
+	m, err := protocol.Decode(data)
+	return err == nil && m.Type() == protocol.TypeHello
 }
 
 // afterRead drops the read limit back to SmallReadLimit once the big frame

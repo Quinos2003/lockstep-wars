@@ -51,13 +51,18 @@ type Config struct {
 	// before reporting with what it has. A client whose snapshot ring no
 	// longer holds the tick never answers.
 	SnapshotWait uint32
+
+	// LobbyTicks is how long a room may wait to fill. An unstarted room
+	// past it is closed with "room expired", so lobbies that never fill
+	// cannot hold MaxRooms forever.
+	LobbyTicks uint32
 }
 
 // DefaultConfig is used by cmd/relay.
 func DefaultConfig() Config {
 	return Config{InputDelay: 3, TickRate: sim.TickRate, MaxAhead: 50, HashWindow: 200, IdleTicks: 300,
 		MaxInputsPerTick: 16, MaxRooms: 256, MaxSpectators: 16, MaxMatchTicks: 2 * 60 * 60 * sim.TickRate,
-		MaxLogBytes: 16 << 20, SnapshotWait: 5 * sim.TickRate}
+		MaxLogBytes: 16 << 20, SnapshotWait: 5 * sim.TickRate, LobbyTicks: 5 * 60 * sim.TickRate}
 }
 
 // Service is the relay. It is safe for concurrent use.
@@ -70,6 +75,8 @@ type Service struct {
 	rooms   map[string]*room
 	peers   map[ports.Peer]*member
 	saves   sync.WaitGroup // replay saves and background sealing, outside the lock
+
+	expiredLobbies uint32
 }
 
 // New builds a relay service.
@@ -109,6 +116,7 @@ type room struct {
 	reported   bool
 	snapshots  map[uint8][]byte
 	snapUntil  uint32 // tick at which the desync report goes out regardless
+	lobby      uint32 // ticks spent waiting to fill
 	idle       uint32
 	closed     bool
 
@@ -312,7 +320,15 @@ const (
 	errRoomFull    = "room full"
 	errMatchLength = "match length limit reached"
 	errRestarting  = "server restarting"
+	errExpired     = "room expired"
 )
+
+// refuse sends a fatal error to a peer that did not join and closes it,
+// so a refused client cannot sit on the connection retrying.
+func refuse(p ports.Peer, text string) {
+	send(p, protocol.Error{Text: text})
+	p.Close()
+}
 
 // minReplayTicks is the fewest ticks played with someone connected that
 // make a match worth a replay file. Shorter ones are abandoned lobbies and
@@ -386,14 +402,14 @@ func (s *Service) hello(p ports.Peer, h protocol.Hello) {
 		return
 	}
 	if h.Room == "" || len(h.Room) > protocol.MaxNameLen || cleanName(h.Room) != h.Room {
-		send(p, protocol.Error{Text: errBadRoom})
+		refuse(p, errBadRoom)
 		return
 	}
 	name := cleanName(h.Name)
 	r := s.rooms[h.Room]
 	if r == nil {
 		if len(s.rooms) >= s.cfg.MaxRooms {
-			send(p, protocol.Error{Text: errServerFull})
+			refuse(p, errServerFull)
 			return
 		}
 		size := int(h.Players)
@@ -432,7 +448,7 @@ func (s *Service) hello(p ports.Peer, h protocol.Hello) {
 	seat := r.freeSeat()
 	if h.Spectate || r.started || seat < 0 {
 		if len(r.spectators) >= s.cfg.MaxSpectators {
-			send(p, protocol.Error{Text: errRoomFull})
+			refuse(p, errRoomFull)
 			return
 		}
 		r.spectators = append(r.spectators, p)
@@ -564,6 +580,11 @@ func (s *Service) Tick() {
 	for id, r := range s.rooms {
 		if !r.started {
 			if !r.anyConnected() {
+				delete(s.rooms, id)
+				continue
+			}
+			if r.lobby++; r.lobby >= s.cfg.LobbyTicks {
+				s.expire(r)
 				delete(s.rooms, id)
 			}
 			continue
@@ -844,6 +865,27 @@ func (s *Service) closeRoom(r *room) {
 		}
 		s.log.Printf("room %s: replay saved as %s (%d ticks)", id, name, len(rep.Bundles))
 	}()
+}
+
+// expire closes a room that never filled: every peer in it gets "room
+// expired" and is closed, and forgotten here. The caller deletes the room.
+func (s *Service) expire(r *room) {
+	r.broadcast(protocol.Error{Text: errExpired})
+	for p, m := range s.peers {
+		if m.room == r {
+			delete(s.peers, p)
+			p.Close()
+		}
+	}
+	s.expiredLobbies++
+	s.log.Printf("room %s: expired after %d ticks without filling", r.id, r.lobby)
+}
+
+// ExpiredLobbies counts rooms closed because they never filled.
+func (s *Service) ExpiredLobbies() uint32 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.expiredLobbies
 }
 
 // WaitForSaves blocks until every replay save started so far has finished.

@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Defaults for the retention budget.
@@ -27,10 +28,26 @@ type Store struct {
 	mu sync.Mutex
 }
 
-// New creates the directory if needed.
+// staleTemp is how old a leftover temp file must be before New removes it.
+const staleTemp = time.Minute
+
+// New creates the directory if needed and removes temp files left by a
+// crash between writing and renaming, which prune does not see.
 func New(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), ".tmp-") {
+			continue
+		}
+		if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > staleTemp {
+			os.Remove(filepath.Join(dir, e.Name()))
+		}
 	}
 	return &Store{Dir: dir}, nil
 }
@@ -71,7 +88,22 @@ func (s *Store) Save(name string, data []byte) error {
 	if err := syncDir(s.Dir); err != nil {
 		return err
 	}
-	return s.prune()
+	if err := s.prune(); err != nil {
+		return err
+	}
+	// prune removes oldest first, so a replay alone over MaxBytes removes
+	// itself. Say so instead of losing it silently.
+	if _, err := os.Stat(filepath.Join(s.Dir, clean)); os.IsNotExist(err) {
+		return fmt.Errorf("replayfs: %s (%d bytes) is over the %d-byte budget and was not kept", clean, len(data), s.budgetBytes())
+	}
+	return nil
+}
+
+func (s *Store) budgetBytes() int64 {
+	if s.MaxBytes <= 0 {
+		return DefaultMaxBytes
+	}
+	return s.MaxBytes
 }
 
 func syncDir(dir string) error {
@@ -86,12 +118,9 @@ func syncDir(dir string) error {
 // prune deletes the oldest replays, by modification time then name, until
 // the directory is within budget. The caller holds s.mu.
 func (s *Store) prune() error {
-	maxFiles, maxBytes := s.MaxFiles, s.MaxBytes
+	maxFiles, maxBytes := s.MaxFiles, s.budgetBytes()
 	if maxFiles <= 0 {
 		maxFiles = DefaultMaxFiles
-	}
-	if maxBytes <= 0 {
-		maxBytes = DefaultMaxBytes
 	}
 	entries, err := os.ReadDir(s.Dir)
 	if err != nil {

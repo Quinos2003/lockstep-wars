@@ -69,3 +69,41 @@ func TestRetentionDeletesOldest(t *testing.T) {
 		t.Fatalf("kept %v, want only the new big file", got)
 	}
 }
+
+func TestOversizeReplayIsReported(t *testing.T) {
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.MaxBytes = 100
+	if err := s.Save("big.lswr", make([]byte, 101)); err == nil {
+		t.Fatal("a replay over the whole budget was dropped without an error")
+	}
+	if err := s.Save("ok.lswr", make([]byte, 100)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNewRemovesStaleTemps(t *testing.T) {
+	dir := t.TempDir()
+	old := filepath.Join(dir, ".tmp-123")
+	fresh := filepath.Join(dir, ".tmp-456")
+	for _, p := range []string{old, fresh} {
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	past := time.Now().Add(-2 * time.Minute)
+	if err := os.Chtimes(old, past, past); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Fatal("stale temp file kept")
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Fatal("a temp file that may still be in use was removed")
+	}
+}
