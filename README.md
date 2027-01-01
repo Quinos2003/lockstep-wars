@@ -35,7 +35,7 @@ Controls (browser client):
 - `Q`: Hub trains a Drone; `W` / `E`: Foundry trains a Warden / Spark
 - `S`: stop
 
-**Fog of war**: each player sees only tiles inside the sight radius of their own units and buildings. Tiles seen before stay "explored" (terrain shown, enemies hidden).
+**Fog of war**: each player sees only tiles inside the sight radius of their own units and buildings. Tiles seen before stay "explored" (terrain shown, enemies hidden). Fog is presentation only: in lockstep every client simulates the whole world, so everything (enemy positions, every player's ore) is in each browser's memory and a modified client can read it. Do not build hidden-information features on it; the UI hides other players' ore and unseen enemies, but that is a courtesy, not security.
 
 **Victory**: a player is eliminated when they have no buildings left. Last player standing wins.
 
