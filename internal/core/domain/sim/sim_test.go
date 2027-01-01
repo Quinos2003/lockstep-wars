@@ -136,6 +136,14 @@ func TestTrainDrone(t *testing.T) {
 	if len(hub.Queue) != 0 {
 		t.Fatal("hub queued a warden")
 	}
+	// Trains is padded with KindNone; a crafted command must not queue it.
+	// Before CanTrain it did: a zero-HP "none" unit spawned the same tick,
+	// was reaped at once, and silently burned an entity ID.
+	ore, before, next := w.Players[0].Ore, len(w.Entities), w.NextID
+	w.Step([]Input{cmd(0, 1, Command{Kind: CmdTrain, Units: []EntityID{hub.ID}, Build: KindNone})})
+	if len(hub.Queue) != 0 || w.Players[0].Ore != ore || len(w.Entities) != before || w.NextID != next {
+		t.Fatalf("hub trained KindNone: queue %v ore %d next id %d -> %d", hub.Queue, w.Players[0].Ore, next, w.NextID)
+	}
 }
 
 func TestTrainNeedsOre(t *testing.T) {

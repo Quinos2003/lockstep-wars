@@ -288,14 +288,9 @@ func (w *World) apply(p PlayerID, c Command) {
 	}
 }
 
-func canTrain(building, unit Kind) bool {
-	for _, k := range StatsOf(building).Trains {
-		if k == unit {
-			return true
-		}
-	}
-	return false
-}
+// canTrain uses Stats.CanTrain so the KindNone padding in Trains is never
+// trainable from a network command.
+func canTrain(building, unit Kind) bool { return StatsOf(building).CanTrain(unit) }
 
 func (w *World) order(u *Entity, o OrderKind, target EntityID, goal Tile) {
 	u.Order = o
