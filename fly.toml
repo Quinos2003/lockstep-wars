@@ -18,6 +18,9 @@ kill_timeout = "20s"
   ADDR = "0.0.0.0:8080"
   STATIC_DIR = "/app/client"
   REPLAY_DIR = "/data/replays"
+  # Oldest replays are pruned past this many bytes; keep it well under the
+  # 1 GB volume (filesystem overhead), since pruning runs after each save.
+  REPLAY_MAX_BYTES = "734003200"
   # Same-origin WebSocket connections are always allowed. List any other
   # hosts (comma-separated, e.g. a custom domain) that serve the client.
   ALLOWED_ORIGINS = ""
@@ -46,8 +49,10 @@ kill_timeout = "20s"
 
   [http_service.concurrency]
     type = "connections"
-    soft_limit = 800
-    hard_limit = 1000
+    # 24 rooms x 6 players plus spectators is a few hundred connections;
+    # these keep Fly's limiter meaningful for a 512 MB machine.
+    soft_limit = 300
+    hard_limit = 400
 
   [[http_service.checks]]
     grace_period = "5s"

@@ -50,6 +50,9 @@ func main() {
 	if err != nil {
 		logger.Fatalf("replay dir: %v", err)
 	}
+	// Keep the replay budget under the disk it lives on: pruning runs
+	// after a save, so a full disk would make every save fail first.
+	store.MaxBytes = int64(envInt("REPLAY_MAX_BYTES", replayfs.DefaultMaxBytes))
 	cfg := relay.DefaultConfig()
 	cfg.InputDelay = uint8(min(max(*delay, 1), protocol.MaxInputDelay))
 	cfg.MaxRooms = *maxRooms
