@@ -78,10 +78,24 @@ func DecodeCommand(b []byte) (Command, error) {
 	if err := r.Done(); err != nil {
 		return Command{}, ErrBadCommand
 	}
-	if c.Kind == CmdNone || c.Kind >= cmdCount || c.Build >= kindCount {
+	if c.Kind == CmdNone || c.Kind >= cmdCount || len(c.Units) == 0 || !validBuild(c.Kind, c.Build) {
 		return Command{}, ErrBadCommand
 	}
 	return c, nil
+}
+
+// validBuild limits the Build field per command so a hostile command is
+// dropped before the world sees it: Build places a foundry, Train names a
+// unit kind, and every other command leaves it at KindNone.
+func validBuild(k CmdKind, b Kind) bool {
+	switch k {
+	case CmdBuild:
+		return b == KindFoundry
+	case CmdTrain:
+		return b == KindDrone || b == KindWarden || b == KindSpark
+	default:
+		return b == KindNone
+	}
 }
 
 // Input is one command from one player, as ordered by the relay.
