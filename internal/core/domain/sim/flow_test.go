@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/Quinos2003/lockstep-wars/internal/core/domain/fixed"
+	"github.com/Quinos2003/lockstep-wars/internal/core/domain/rng"
 )
 
 func TestFlowFieldCostsAndNext(t *testing.T) {
@@ -136,5 +137,55 @@ func TestSeparationLeavesMinersInPlace(t *testing.T) {
 	w.separate()
 	if miner.Pos != p {
 		t.Fatal("pinned miner was pushed")
+	}
+}
+
+// BenchmarkSeparateFullPopulation measures separation at the unit cap: six
+// players of MaxUnits each, packed around their hubs.
+func BenchmarkSeparateFullPopulation(b *testing.B) {
+	w := New(1, MaxPlayers)
+	for p := PlayerID(0); p < MaxPlayers; p++ {
+		o := spawnOrigins[p]
+		for i := 0; countKind(w, p, KindDrone) < MaxUnits; i++ {
+			t := Tile{min(max(o.X+int32(i%12)-4, 0), MapSize-1), min(max(o.Y+int32(i/12%12)-4, 0), MapSize-1)}
+			w.add(&Entity{Owner: p, Kind: KindDrone, HP: 40, Pos: TileCenter(t)})
+		}
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		w.separate()
+	}
+}
+
+// The bucketed pair search must find exactly the pairs the all-pairs loop
+// does, so separation moves every unit to the same place.
+func TestSeparationBucketsMatchAllPairs(t *testing.T) {
+	for seed := uint64(1); seed <= 20; seed++ {
+		a := New(seed, 2)
+		r := rng.New(seed)
+		for i := 0; i < 400; i++ {
+			// clustered, so many pairs are close, some exactly stacked
+			x := fixed.FromInt(10+r.Intn(6)) + fixed.F(r.Intn(int(fixed.One)))
+			y := fixed.FromInt(10+r.Intn(6)) + fixed.F(r.Intn(int(fixed.One)))
+			if i%50 == 0 && i > 0 {
+				x, y = a.Entities[len(a.Entities)-1].Pos.X, a.Entities[len(a.Entities)-1].Pos.Y
+			}
+			a.add(&Entity{Owner: PlayerID(i % 2), Kind: KindDrone, HP: 40, Pos: fixed.V(x, y)})
+		}
+		var units []*Entity
+		for _, e := range a.Entities {
+			if e.HP > 0 && e.IsUnit() {
+				units = append(units, e)
+			}
+		}
+		bucketed := make([]fixed.Vec, len(units))
+		a.separationPairs(units, func(i, j int) { pairPush(units, bucketed, i, j) })
+		all := make([]fixed.Vec, len(units))
+		allPairs(len(units), func(i, j int) { pairPush(units, all, i, j) })
+		for i := range all {
+			if all[i] != bucketed[i] {
+				t.Fatalf("seed %d unit %d: bucketed push %v, all-pairs %v", seed, i, bucketed[i], all[i])
+			}
+		}
 	}
 }
