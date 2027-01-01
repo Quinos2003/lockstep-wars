@@ -160,11 +160,11 @@ Requires Go 1.26+ and Node 20+.
 ```
 make test      # go vet (host + js/wasm) and go test -race ./...
 make client    # builds sim.wasm + TS bundle into client/dist
-make run       # relay on http://localhost:8080
+make run       # relay on http://127.0.0.1:8080 (set ADDR to change)
 make smoke     # with the relay running: two headless WASM players, incl. a reconnect
 ```
 
-Open two tabs at `http://localhost:8080/?room=demo&players=2`. Add `&desync=50` to one tab to force a desync at tick 50 and see the report; open a third tab on the same room to spectate (late join fast-forward).
+Open two tabs at `http://127.0.0.1:8080/?room=demo&players=2`. Add `&desync=50` to one tab to force a desync at tick 50 and see the report; open a third tab on the same room to spectate (late join fast-forward).
 
 ## License
 
