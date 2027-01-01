@@ -172,3 +172,48 @@ func abs64(v int64) int64 {
 	}
 	return v
 }
+
+func TestFracOfNegativeIsPositive(t *testing.T) {
+	if got := FromRatio(-5, 4).Frac(); got != FromRatio(3, 4) {
+		t.Fatalf("Frac(-1.25) = %d, want 0.75 (%d)", got, FromRatio(3, 4))
+	}
+}
+
+// Expected values computed independently with the same integer rules:
+// Mul floors, Div truncates, Sqrt floors.
+func TestMoveTowardExact(t *testing.T) {
+	o := One
+	cases := []struct {
+		name    string
+		a, b    Vec
+		step    F
+		want    Vec
+		reached bool
+	}{
+		{"diagonal 3-4-5", V(0, 0), V(3*o, 4*o), o, V(39321, 52428), false},
+		{"axis aligned", V(0, 0), V(10*o, 0), FromRatio(5, 2), V(FromRatio(5, 2), 0), false},
+		{"one raw step short", V(0, 0), V(5*o, 0), 5*o - 1, V(5*o-1, 0), false},
+		{"step equals distance", V(0, 0), V(3*o, 4*o), 5 * o, V(3*o, 4*o), true},
+		{"zero step", V(0, 0), V(3*o, 4*o), 0, V(0, 0), false},
+		{"negative direction", V(10*o, 10*o), V(7*o, 6*o), o, V(616039, 602932), false},
+		{"already there", V(o, o), V(o, o), 0, V(o, o), true},
+	}
+	for _, c := range cases {
+		got, ok := MoveToward(c.a, c.b, c.step)
+		if got != c.want || ok != c.reached {
+			t.Errorf("%s: got %v %v, want %v %v", c.name, got, ok, c.want, c.reached)
+		}
+	}
+}
+
+// TestSqrtTopBit drives isqrt from its highest starting bit: the shifted
+// input is just under 2^63.
+func TestSqrtTopBit(t *testing.T) {
+	a := F(1<<47 - 1)
+	if got := a.Sqrt(); got != 3037000499 {
+		t.Fatalf("Sqrt(%d) = %d, want 3037000499", a, got)
+	}
+	if got := F(1 << 46).Sqrt(); got != 1<<31 {
+		t.Fatalf("Sqrt(2^46 raw) = %d, want 2^31", got)
+	}
+}
