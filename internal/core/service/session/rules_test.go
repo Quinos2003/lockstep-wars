@@ -259,3 +259,20 @@ func TestSnapshotRingSize(t *testing.T) {
 		t.Fatalf("ring %d window %d outbox %d", snapshotRing, bundleWindow, maxOutbox)
 	}
 }
+
+// With no resend request, a gap stalls the session: nothing past it runs.
+func TestGapStalls(t *testing.T) {
+	s := started(t, 0)
+	bundles(t, s, 0, 2)
+	bundles(t, s, 4, 9)
+	if s.Advance(100) != 3 || s.Pending() != 0 {
+		t.Fatalf("ran past the gap: tick %d pending %d", s.World().Tick, s.Pending())
+	}
+	if s.Advance(100) != 0 {
+		t.Fatal("advanced across a missing tick")
+	}
+	feed(t, s, protocol.Bundle{Tick: 3})
+	if s.Advance(100) != 7 {
+		t.Fatal("did not resume once the gap was filled")
+	}
+}

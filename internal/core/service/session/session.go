@@ -8,6 +8,12 @@
 //
 // The relay must send Welcome, then Start, then any Catchup and Bundles.
 // Bundles or a Catchup before Start are rejected with ErrUnexpected.
+//
+// The relay sends every bundle exactly once, in order, over a reliable
+// transport, and the session has no way to ask for one again. A missing
+// tick (or a bundle dropped as too far ahead) stalls Advance until the
+// client reconnects, when a fresh session receives Start and a full
+// Catchup.
 package session
 
 import (
@@ -288,12 +294,13 @@ func (s *Session) Names() []string { return s.names }
 // RoomSize is the number of player slots.
 func (s *Session) RoomSize() uint8 { return s.roomSize }
 
-// Pending is how many ticks are buffered and ready to run.
+// Pending is how many ticks are buffered and ready to run: those up to the
+// first missing bundle.
 func (s *Session) Pending() int {
-	if s.world == nil || !s.haveBundle || s.latestTick < s.world.Tick {
+	if s.world == nil || s.contig <= s.world.Tick {
 		return 0
 	}
-	return int(s.latestTick - s.world.Tick + 1)
+	return int(s.contig - s.world.Tick)
 }
 
 // Desync returns the relay's desync report, if any.
