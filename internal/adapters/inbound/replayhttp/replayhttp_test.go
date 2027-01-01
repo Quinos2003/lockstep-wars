@@ -64,3 +64,13 @@ func TestValidName(t *testing.T) {
 		}
 	}
 }
+
+// These routes bypass the static handler, so they set nosniff themselves.
+func TestNosniff(t *testing.T) {
+	mux, _ := setup(t)
+	for _, p := range []string{"/api/replays", "/replays/b-2.lswr"} {
+		if rec := get(mux, p); rec.Code != http.StatusOK || rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+			t.Errorf("%s: code %d, headers %v", p, rec.Code, rec.Header())
+		}
+	}
+}
