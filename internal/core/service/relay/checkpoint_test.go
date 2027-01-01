@@ -1,7 +1,6 @@
 package relay_test
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/Quinos2003/lockstep-wars/internal/core/domain/protocol"
@@ -32,6 +31,7 @@ func TestReconnectFromCheckpointIsFlat(t *testing.T) {
 	token := b.s.Token()
 	h.disconnect(b)
 	h.steps(60)
+	h.relay.WaitForSaves() // the sealer builds checkpoints in the background
 
 	b2 := h.join("cp", "b", 2, token, false, session.Options{})
 	limit := int(cfg.CheckpointEvery) + 2*int(cfg.InputDelay) + 70
@@ -58,6 +58,7 @@ func TestLateSpectatorUsesCheckpoint(t *testing.T) {
 	a := h.join("cps", "a", 2, "", false, session.Options{})
 	h.join("cps", "b", 2, "", false, session.Options{})
 	h.steps(400)
+	h.relay.WaitForSaves()
 	s := h.join("cps", "w", 0, "", false, session.Options{})
 	s.bot = false
 	if p := s.s.Pending(); p > 120 {
@@ -69,47 +70,39 @@ func TestLateSpectatorUsesCheckpoint(t *testing.T) {
 	}
 }
 
-// A snapshot whose hash does not match what every player agreed on must
-// never become the checkpoint.
-func TestForgedCheckpointIsRejected(t *testing.T) {
+// Checkpoints come from the relay's own replay of the input log. A player
+// pushing a fake snapshot (solicited or not) can never become what a late
+// joiner restores, even when that player is the only one connected.
+func TestClientSnapshotNeverBecomesCheckpoint(t *testing.T) {
 	cfg := relay.DefaultConfig()
 	cfg.CheckpointEvery = 50
 	h := newHarnessWith(t, cfg)
 	a := h.join("forge", "a", 2, "", false, session.Options{})
-	h.join("forge", "b", 2, "", false, session.Options{})
-	h.steps(49)
-	h.pump()
-	h.relay.Tick() // tick 50 closes: checkpoint requested from slot 0
-	frames := a.p.take()
-	var req *protocol.SnapshotRequest
-	for _, f := range frames {
+	b := h.join("forge", "b", 2, "", false, session.Options{})
+	h.steps(120)
+	h.disconnect(b) // a is the lone connected player
+	for tick := uint32(0); tick < 200; tick += 10 {
+		h.relay.HandleFrame(a.p, protocol.Encode(protocol.Snapshot{Tick: tick, Data: []byte("forged")}))
+	}
+	for _, f := range a.p.take() {
 		if m, _ := protocol.Decode(f); m != nil {
-			if r, ok := m.(protocol.SnapshotRequest); ok {
-				req = &r
+			if _, ok := m.(protocol.SnapshotRequest); ok {
+				t.Fatal("relay asked a client for a checkpoint snapshot")
 			}
 		}
-	}
-	if req == nil {
-		t.Fatal("no checkpoint request sent")
-	}
-	h.relay.HandleFrame(a.p, protocol.Encode(protocol.Snapshot{Tick: req.Tick, Data: []byte("forged")}))
-	for _, f := range frames {
 		if err := a.s.HandleFrame(f); err != nil {
 			t.Fatal(err)
 		}
 	}
-	h.pump()
+	h.steps(40)
+	h.relay.WaitForSaves()
 	s := h.join("forge", "w", 0, "", false, session.Options{})
-	if p := s.s.Pending(); p < 50 {
-		t.Fatalf("spectator got a checkpoint (%d ticks buffered); forged snapshot accepted", p)
+	s.bot = false
+	if p := s.s.Pending(); p == 0 || p > 100 {
+		t.Fatalf("spectator buffered %d ticks, want a checkpoint restore", p)
 	}
-	found := false
-	for _, l := range h.log.lines {
-		if strings.Contains(l, "checkpoint for tick %d rejected") {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatal("rejection not logged")
+	fastForward(s)
+	if s.s.World().Hash() != a.s.World().Hash() {
+		t.Fatal("spectator restored a state that differs from the true one")
 	}
 }
