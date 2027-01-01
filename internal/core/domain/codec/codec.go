@@ -10,6 +10,10 @@ import (
 // ErrShort is returned when a buffer ends before a value is complete.
 var ErrShort = errors.New("codec: short buffer")
 
+// ErrBadBool is returned when a bool byte is neither 0 nor 1. Accepting
+// other values would give one state two encodings and two hashes.
+var ErrBadBool = errors.New("codec: bool byte not 0 or 1")
+
 // W appends values to a byte slice.
 type W struct{ B []byte }
 
@@ -92,7 +96,19 @@ func (r *R) U64() uint64 {
 
 func (r *R) I32() int32 { return int32(r.U32()) }
 func (r *R) I64() int64 { return int64(r.U64()) }
-func (r *R) Bool() bool { return r.U8() != 0 }
+
+// Bool reads a byte that must be 0 or 1.
+func (r *R) Bool() bool {
+	b := r.take(1)
+	if b == nil {
+		return false
+	}
+	if b[0] > 1 {
+		r.Err = ErrBadBool
+		return false
+	}
+	return b[0] == 1
+}
 
 // Bytes reads a length-prefixed byte slice. The result is a copy.
 func (r *R) Bytes() []byte {
