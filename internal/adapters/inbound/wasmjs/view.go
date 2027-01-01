@@ -8,6 +8,7 @@ import (
 	"strconv"
 
 	"github.com/Quinos2003/lockstep-wars/internal/core/domain/protocol"
+	"github.com/Quinos2003/lockstep-wars/internal/core/domain/replay"
 	"github.com/Quinos2003/lockstep-wars/internal/core/domain/sim"
 	"github.com/Quinos2003/lockstep-wars/internal/core/service/session"
 )
@@ -134,6 +135,12 @@ type StateView struct {
 	RoomSize int          `json:"roomSize"`
 	Delay    int          `json:"delay"`
 	ViewAs   int          `json:"viewAs"` // whose fog the entities are filtered by; -1 = none
+	Replay   *ReplayView  `json:"replay,omitempty"`
+}
+
+// ReplayView is replay playback info.
+type ReplayView struct {
+	Length int `json:"length"`
 }
 
 // DesyncView is the relay's report.
@@ -199,14 +206,21 @@ func BuildStateAs(s *session.Session, viewAs int) StateView {
 	if w == nil {
 		return v
 	}
-	v.Tick = w.Tick
 	if h := s.LastHash(); h != 0 {
 		v.Hash = strconv.FormatUint(h, 16) // computed once per tick, not per frame
 	}
 	v.Pending = s.Pending()
+	fillWorld(&v, w, s.Names(), viewer(s))
+	return v
+}
+
+// fillWorld adds the world-derived fields. Entities are filtered by the
+// fog of v.ViewAs; other players' ore is hidden when hideOreFrom >= 0
+// (a player's own view).
+func fillWorld(v *StateView, w *sim.World, names []string, hideOreFrom int) {
+	v.Tick = w.Tick
 	v.Winner = w.Winner()
-	names := s.Names()
-	me := viewer(s)
+	me := hideOreFrom
 	for i, p := range w.Players {
 		name := ""
 		if i < len(names) {
@@ -241,8 +255,23 @@ func BuildStateAs(s *session.Session, viewAs int) StateView {
 		}
 		v.Entities = append(v.Entities, ev)
 	}
+}
+
+// BuildReplayState renders a replay. Any perspective may be chosen; out of
+// range means everything. Every player's ore is shown.
+func BuildReplayState(p *replay.Player, viewAs int) StateView {
+	w := p.World()
+	if viewAs < -1 || viewAs >= len(w.Players) {
+		viewAs = -1
+	}
+	v := StateView{Phase: "replay", Slot: -1, Winner: -1, RoomSize: len(w.Players), ViewAs: viewAs,
+		Replay: &ReplayView{Length: p.Len()}} // no Hash: state() runs every frame and the viewer does not show it
+	fillWorld(&v, w, p.Replay().Names, -1)
 	return v
 }
+
+// ReplayFog returns the fog grid of a replay from a perspective.
+func ReplayFog(p *replay.Player, viewAs int) []uint8 { return fogOf(p.World(), viewAs) }
 
 // BuildMap returns the terrain.
 func BuildMap(w *sim.World) MapView {
@@ -262,7 +291,10 @@ func FogAs(s *session.Session, viewAs int) []uint8 {
 	if w == nil {
 		return nil
 	}
-	me := perspective(s, viewAs)
+	return fogOf(w, perspective(s, viewAs))
+}
+
+func fogOf(w *sim.World, me int) []uint8 {
 	if me < 0 || me >= len(w.Fog.Vis) {
 		out := make([]uint8, w.Grid.W*w.Grid.H)
 		for i := range out {
@@ -334,6 +366,11 @@ func (v StateView) AppendJSON(b []byte) []byte {
 	w.kint("roomSize", int64(v.RoomSize))
 	w.kint("delay", int64(v.Delay))
 	w.kint("viewAs", int64(v.ViewAs))
+	if v.Replay != nil {
+		w.kopen("replay", '{')
+		w.kint("length", int64(v.Replay.Length))
+		w.close('}')
+	}
 	w.close('}')
 	return w.b
 }

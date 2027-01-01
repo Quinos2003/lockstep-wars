@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/Quinos2003/lockstep-wars/internal/core/domain/protocol"
+	"github.com/Quinos2003/lockstep-wars/internal/core/domain/replay"
 	"github.com/Quinos2003/lockstep-wars/internal/core/domain/sim"
 	"github.com/Quinos2003/lockstep-wars/internal/core/service/session"
 )
@@ -331,5 +332,96 @@ func TestSpectatorCanViewAsAPlayerButPlayersCannot(t *testing.T) {
 	}
 	if v := BuildStateAs(session.New(session.Options{}), 1); v.ViewAs != -1 {
 		t.Fatalf("viewAs %d before the match started", v.ViewAs)
+	}
+}
+
+func TestReplayState(t *testing.T) {
+	r := replay.Replay{Seed: 4, TickRate: 10, Names: []string{"a", "b", "c"}}
+	for i := uint32(0); i < 40; i++ {
+		r.Bundles = append(r.Bundles, protocol.Bundle{Tick: i})
+	}
+	p := replay.NewPlayer(r)
+	p.Seek(25)
+	v := BuildReplayState(p, -1)
+	if v.Phase != "replay" || v.Tick != 25 || v.Replay.Length != 40 || len(v.Players) != 3 || v.Players[2].Name != "c" {
+		t.Fatalf("%+v", v)
+	}
+	all := len(v.Entities)
+	if as := BuildReplayState(p, 2); as.ViewAs != 2 || len(as.Entities) >= all {
+		t.Fatal("perspective not applied in replay")
+	}
+	if BuildReplayState(p, 7).ViewAs != -1 {
+		t.Fatal("bad perspective not clamped")
+	}
+	var got StateView
+	if err := json.Unmarshal(v.AppendJSON(nil), &got); err != nil || got.Replay == nil || got.Replay.Length != 40 {
+		t.Fatalf("replay JSON: %v %+v", err, got.Replay)
+	}
+	if len(ReplayFog(p, -1)) != sim.MapSize*sim.MapSize {
+		t.Fatal("fog size")
+	}
+}
+
+func replayBytes(ticks int) []byte {
+	r := replay.Replay{Seed: 3, TickRate: sim.TickRate, Names: []string{"a", "b"}}
+	for i := 0; i < ticks; i++ {
+		r.Bundles = append(r.Bundles, protocol.Bundle{Tick: uint32(i)})
+	}
+	r.Seal()
+	return r.Encode()
+}
+
+func TestAPIReplayMode(t *testing.T) {
+	a := NewAPI()
+	if a.ReplayStep(5) != 0 || a.ReplaySeek(5) != 0 {
+		t.Fatal("replay calls did something outside replay mode")
+	}
+	if err := a.LoadReplay(make([]byte, MaxReplayBytes+1)); err != ErrBadArgs {
+		t.Fatalf("oversize replay: err %v", err)
+	}
+	if err := a.LoadReplay([]byte("garbage")); err == nil || a.RP != nil {
+		t.Fatalf("garbage replay: err %v", err)
+	}
+	if err := a.LoadReplay(replayBytes(700)); err != nil {
+		t.Fatal(err)
+	}
+	if n := a.ReplayStep(1000); n != MaxAdvancePerCall {
+		t.Fatalf("replayStep ran %d", n)
+	}
+	if a.ReplayStep(-3) != 0 {
+		t.Fatal("negative step ran ticks")
+	}
+	if left := a.ReplaySeek(650); left != 650-MaxAdvancePerCall-MaxSeekPerCall || a.RP.Tick() != MaxAdvancePerCall+MaxSeekPerCall {
+		t.Fatalf("seek left %d at tick %d", left, a.RP.Tick())
+	}
+	for a.ReplaySeek(650) != 0 {
+	}
+	if a.RP.Tick() != 650 {
+		t.Fatalf("seek ended at %d", a.RP.Tick())
+	}
+	v := BuildReplayState(a.RP, 1)
+	if v.Hash != "" {
+		t.Fatal("replay view hashes the world on every state() call")
+	}
+	if v.Phase != "replay" || v.ViewAs != 1 || v.Replay == nil || v.Replay.Length != 700 || v.Tick != 650 {
+		t.Fatalf("replay state %+v", v)
+	}
+	if v.Players[0].Ore != sim.StartOre || v.Players[1].Ore != sim.StartOre || v.Players[0].Name != "a" {
+		t.Fatalf("replay players %+v", v.Players)
+	}
+	for _, bad := range []int{2, 9, -2} {
+		if BuildReplayState(a.RP, bad).ViewAs != -1 {
+			t.Fatalf("perspective %d not clamped", bad)
+		}
+	}
+	if &ReplayFog(a.RP, 1)[0] != &a.RP.World().Fog.Vis[1][0] || ReplayFog(a.RP, -1)[0] != sim.FogVisible {
+		t.Fatal("replay fog perspective wrong")
+	}
+	var got StateView
+	if err := json.Unmarshal(v.AppendJSON(nil), &got); err != nil || got.Replay == nil || got.Replay.Length != 700 {
+		t.Fatalf("replay JSON: %v %+v", err, got.Replay)
+	}
+	if err := a.Join("r", "n", 2, "", false, 0); err != nil || a.RP != nil {
+		t.Fatalf("join did not leave replay mode: %v", err)
 	}
 }

@@ -33,6 +33,10 @@ func TestBridgeSurvivesBadArguments(t *testing.T) {
 		{"issue", []any{"{not json"}},
 		{"issue", nil},
 		{"viewAs", nil},
+		{"loadReplay", nil},
+		{"loadReplay", []any{"not bytes"}},
+		{"replayStep", []any{"many"}},
+		{"replaySeek", []any{1.5}},
 		{"viewAs", []any{"1"}},
 		{"viewAs", []any{0.5}},
 	}
