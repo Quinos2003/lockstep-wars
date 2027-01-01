@@ -176,6 +176,11 @@ fly scale count 1                        # rooms live in memory: one machine
 - Replays go to the `replays` volume at `/data/replays` and survive restarts and scale-to-zero.
 - `ALLOWED_ORIGINS` (comma-separated hosts) is only needed if the client is served from another domain; same-origin WebSockets are always accepted.
 - `auto_stop_machines` stops the machine when no connections remain; an open game keeps it running.
+- `CLIENT_IP_HEADER=Fly-Client-IP` makes the per-IP connection limits use the player's address instead of Fly's proxy; without it every player shares one limit.
+- `kill_timeout` is 20 s so a shutdown can save every open room's replay and tell clients before the machine stops.
+- `MAX_ROOMS=24` on a 512 MB shared-cpu-1x machine: each room's input log is capped at 16 MiB, and each started room's replay sealer costs about 0.6% of a core.
+- The lobby's room list and the replay list are off (`ROOMS_API`, `REPLAYS_API`), since they publish room and player names; players join by room name. Set them to `1` in `fly.toml` for a public relay.
+- The image runs as root: Fly mounts the volume root-owned and distroless has no shell to fix ownership at start. The relay needs no other privileges.
 
 ## 9. Running locally
 

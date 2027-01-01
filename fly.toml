@@ -5,6 +5,11 @@
 #   fly scale count 1
 app = "lockstep-wars"          # change to your Fly app name
 primary_region = "bom"
+# The relay saves every open room's replay on shutdown (the sealer is at
+# most 100 ticks behind) and then flushes close messages, about 7 s in the
+# worst case; give it room before the machine is killed.
+kill_signal = "SIGTERM"
+kill_timeout = "20s"
 
 [build]
   dockerfile = "Dockerfile"
@@ -16,6 +21,19 @@ primary_region = "bom"
   # Same-origin WebSocket connections are always allowed. List any other
   # hosts (comma-separated, e.g. a custom domain) that serve the client.
   ALLOWED_ORIGINS = ""
+  # Fly's proxy terminates TLS, so every connection arrives from the proxy.
+  # Per-IP connection limits must key on the client address Fly puts in
+  # this header, or all players share one limit. Only set it behind a proxy
+  # that overwrites the header.
+  CLIENT_IP_HEADER = "Fly-Client-IP"
+  # Rooms are held in memory and each one's input log may grow to 16 MiB
+  # in the worst case; a replay sealer also steps each started room. Keep
+  # this in line with the VM below (shared-cpu-1x, 512 MB).
+  MAX_ROOMS = "24"
+  # The room list and replay downloads publish room and player names.
+  # They are off; set to "1" to let the lobby list rooms / replays.
+  ROOMS_API = "0"
+  REPLAYS_API = "0"
 
 [http_service]
   internal_port = 8080
@@ -45,4 +63,4 @@ primary_region = "bom"
 
 [[vm]]
   size = "shared-cpu-1x"
-  memory = "256mb"
+  memory = "512mb"
