@@ -63,7 +63,7 @@ func isStdlib(path string) bool {
 
 // Imports that can bring floats or non-deterministic iteration into the
 // core. "math" is special-cased: only integer constants may be used.
-var bannedCoreImports = []string{"math/rand", "math/big", "math/cmplx", "maps"}
+var bannedCoreImports = []string{"math/rand", "math/big", "math/cmplx", "maps", "crypto/rand", "runtime", "hash/maphash"}
 
 var mathIntConsts = map[string]bool{
 	"MaxInt": true, "MinInt": true, "MaxInt8": true, "MinInt8": true, "MaxInt16": true, "MinInt16": true,
@@ -192,54 +192,34 @@ func checkDeterminism(f file, add func(file, string)) {
 	})
 }
 
-// checkDomain bans concurrency and map iteration inside the simulation.
+// checkDomain bans concurrency and maps inside the simulation. Maps are
+// banned outright, not just ranging over them: iteration order is random
+// and a map can hide in a field, a named type or a function result, which
+// no name-based rule catches. Use sorted slices.
 func checkDomain(f file, add func(file, string)) {
-	mapVars := map[string]bool{}
 	ast.Inspect(f.ast, func(n ast.Node) bool {
-		switch x := n.(type) {
+		switch n.(type) {
 		case *ast.GoStmt:
 			add(f, "go statement in domain")
 		case *ast.SelectStmt:
 			add(f, "select statement in domain")
 		case *ast.ChanType:
 			add(f, "channel type in domain")
-		case *ast.ValueSpec:
-			if _, ok := x.Type.(*ast.MapType); ok {
-				for _, name := range x.Names {
-					mapVars[name.Name] = true
-				}
-			}
-		case *ast.Field:
-			if _, ok := x.Type.(*ast.MapType); ok {
-				for _, name := range x.Names {
-					mapVars[name.Name] = true
-				}
-			}
-		case *ast.CompositeLit:
-			if _, ok := x.Type.(*ast.MapType); ok {
-				add(f, "map literal in domain; use sorted slices")
-			}
-		case *ast.CallExpr:
-			if id, ok := x.Fun.(*ast.Ident); ok && id.Name == "make" && len(x.Args) > 0 {
-				if _, ok := x.Args[0].(*ast.MapType); ok {
-					add(f, "make(map) in domain; use sorted slices")
-				}
-			}
-		case *ast.RangeStmt:
-			if id, ok := x.X.(*ast.Ident); ok && mapVars[id.Name] {
-				add(f, "range over map "+id.Name)
-			}
+		case *ast.MapType:
+			add(f, "map type in domain; use sorted slices")
 		}
 		return true
 	})
 }
 
-// CheckDeps runs `go list -deps` on the core and rejects any transitive
-// dependency on infra packages, third-party modules or adapters.
+// CheckDeps runs `go list -deps` on the core, for the WASM build the sim
+// ships as, and rejects any transitive dependency on third-party modules,
+// adapters or networking and storage packages. os, syscall and time are
+// banned only as direct imports (Check): fmt and context pull them in.
 func CheckDeps(root, module string) ([]Violation, error) {
-	cmd := exec.Command("go", "list", "-deps", "./internal/core/...")
+	cmd := exec.Command("go", "list", "-mod=readonly", "-deps", "./internal/core/...")
 	cmd.Dir = root
-	cmd.Env = append(os.Environ(), "GOFLAGS=-mod=mod")
+	cmd.Env = append(os.Environ(), "GOOS=js", "GOARCH=wasm")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -263,10 +243,17 @@ func CheckDeps(root, module string) ([]Violation, error) {
 	return bad, nil
 }
 
-// unsafe is allowed transitively (the runtime uses it); everything else in
-// the infra list is not.
+// transitiveInfra are the infra packages banned even as indirect
+// dependencies; the rest of infraPrefixes are fine behind fmt or context.
+var transitiveInfra = []string{"net", "database", "plugin", "crypto/tls"}
+
 func isTransitiveInfra(p string) bool {
-	return isInfra(p) && !hasPathPrefix(p, "unsafe")
+	for _, t := range transitiveInfra {
+		if hasPathPrefix(p, t) {
+			return true
+		}
+	}
+	return false
 }
 
 type listError struct {

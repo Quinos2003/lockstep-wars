@@ -66,9 +66,15 @@ func TestCheckerCatchesViolations(t *testing.T) {
 		"go stmt":         {"internal/core/domain/n/n.go", "package n\nfunc f() { go f() }\n", "go statement in domain"},
 		"select":          {"internal/core/domain/o/o.go", "package o\nfunc f() { select {} }\n", "select statement in domain"},
 		"chan":            {"internal/core/domain/p/p.go", "package p\nvar c chan int\n", "channel type in domain"},
-		"make map":        {"internal/core/domain/q/q.go", "package q\nvar m = make(map[int]int)\n", "make(map) in domain"},
-		"map literal":     {"internal/core/domain/r/r.go", "package r\nvar m = map[int]int{}\n", "map literal in domain"},
-		"range map":       {"internal/core/domain/s/s.go", "package s\nfunc f(m map[int]int) { for range m {} }\n", "range over map m"},
+		"make map":        {"internal/core/domain/q/q.go", "package q\nvar m = make(map[int]int)\n", "map type in domain"},
+		"map literal":     {"internal/core/domain/r/r.go", "package r\nvar m = map[int]int{}\n", "map type in domain"},
+		"range map":       {"internal/core/domain/s/s.go", "package s\nfunc f(m map[int]int) { for range m {} }\n", "map type in domain"},
+		"field map":       {"internal/core/domain/s2/s.go", "package s\ntype W struct{ m map[int]int }\nfunc (w W) f() { for range w.m {} }\n", "map type in domain"},
+		"named map":       {"internal/core/domain/s3/s.go", "package s\ntype M map[int]int\n", "map type in domain"},
+		"returned map":    {"internal/core/domain/s4/s.go", "package s\nfunc g() (m map[int]int) { return }\n", "map type in domain"},
+		"crypto rand":     {"internal/core/domain/v/v.go", "package v\nimport _ \"crypto/rand\"\n", "core imports crypto/rand"},
+		"runtime":         {"internal/core/domain/w/w.go", "package w\nimport _ \"runtime\"\n", "core imports runtime"},
+		"maphash":         {"internal/core/domain/y/y.go", "package y\nimport _ \"hash/maphash\"\n", "core imports hash/maphash"},
 		"cmd import":      {"internal/adapters/t/t.go", "package t\nimport _ \"example.com/x/cmd/relay\"\n", "imports composition root"},
 		"complex builtin": {"internal/core/domain/u/u.go", "package u\nvar x = real(1)\n", "uses real"},
 	}
@@ -102,5 +108,38 @@ func TestCheckerCatchesViolations(t *testing.T) {
 	}
 	if !strings.Contains(joined, "internal/client/c.go: imports composition root") {
 		t.Error("nested client dir must not be skipped")
+	}
+}
+
+// TestCheckDepsAllowsFmtAndContext: ports and services take context and
+// format errors; those pull in os, syscall and time, which must not count
+// against the core. Networking still does, even indirectly.
+func TestCheckDepsAllowsFmtAndContext(t *testing.T) {
+	root := t.TempDir()
+	write := func(rel, src string) {
+		p := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("go.mod", "module example.com/x\n\ngo 1.26\n")
+	write("internal/core/ports/p.go", "package p\nimport (\n\t\"context\"\n\t\"fmt\"\n)\nvar _ = fmt.Sprint\nvar _ context.Context\n")
+	bad, err := CheckDeps(root, "example.com/x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bad) != 0 {
+		t.Fatalf("fmt and context flagged: %v", bad)
+	}
+	write("internal/core/service/s.go", "package s\nimport _ \"net/http\"\n")
+	bad, err = CheckDeps(root, "example.com/x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bad) == 0 {
+		t.Fatal("net/http under the core not flagged")
 	}
 }
