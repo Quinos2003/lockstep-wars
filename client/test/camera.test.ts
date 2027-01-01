@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Camera } from "../src/camera.ts";
+import { Camera, wheelFactor } from "../src/camera.ts";
 
 const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`);
 
@@ -37,4 +37,17 @@ test("screen and world conversions are inverse", () => {
   near(wy, 456);
   const [vx, vy, vw, vh] = c.visible();
   assert.ok(vx >= 0 && vy >= 0 && vx + vw <= 600 + 1e-9 && vy + vh <= 600 + 1e-9);
+});
+
+test("wheel zoom is proportional to the delta and capped per event", () => {
+  near(wheelFactor(0), 1);
+  const notch = wheelFactor(-100);
+  assert.ok(notch > 1.15 && notch < 1.2, `notch ${notch}`);
+  near(wheelFactor(100), 1 / notch);
+  const swipe = wheelFactor(-4); // a trackpad event
+  assert.ok(swipe > 1 && swipe < 1.01, `trackpad ${swipe}`);
+  near(wheelFactor(-100000), 1.25);
+  near(wheelFactor(100000), 1 / 1.25);
+  near(wheelFactor(-3, 1), wheelFactor(-48)); // lines
+  near(wheelFactor(-1, 2), 1.25); // a page is capped
 });

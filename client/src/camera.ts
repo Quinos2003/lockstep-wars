@@ -68,3 +68,13 @@ export class Camera {
     return [this.x, this.y, this.viewW / this.zoom, this.viewH / this.zoom];
   }
 }
+
+// wheelFactor turns a wheel event's delta into a zoom factor, proportional
+// to the delta so a trackpad's many small events zoom smoothly while a
+// mouse notch (deltaY about 100 px) zooms about 1.16x. Line and page delta
+// modes are converted to pixels; each event is capped at 1.25x either way.
+export function wheelFactor(deltaY: number, deltaMode = 0): number {
+  const px = deltaMode === 1 ? deltaY * 16 : deltaMode === 2 ? deltaY * 400 : deltaY;
+  const f = Math.exp(-px * 0.0015);
+  return Math.min(1.25, Math.max(1 / 1.25, f));
+}

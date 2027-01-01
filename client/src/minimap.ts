@@ -1,6 +1,6 @@
 // Minimap: the whole map at 3 px per tile with fog, entity dots and the
 // camera's viewport. Click or drag on it to move the camera.
-import { Camera } from "./camera";
+import { Camera, wheelFactor } from "./camera";
 import { COLORS, TILE } from "./render";
 import { FIX, MapView, StateView } from "./types";
 
@@ -71,11 +71,14 @@ export function attachCameraControls(canvas: HTMLCanvasElement, camera: Camera):
     (e) => {
       e.preventDefault();
       const r = canvas.getBoundingClientRect();
-      camera.zoomAt(e.clientX - r.left, e.clientY - r.top, e.deltaY < 0 ? 1.15 : 1 / 1.15);
+      camera.zoomAt(e.clientX - r.left, e.clientY - r.top, wheelFactor(e.deltaY, e.deltaMode));
     },
     { passive: false },
   );
   window.addEventListener("keydown", (e) => {
+    // Leave arrows to focused controls (seek slider, view-as select, inputs).
+    const t = e.target;
+    if (t instanceof HTMLInputElement || t instanceof HTMLSelectElement || t instanceof HTMLTextAreaElement) return;
     const step = 60;
     if (e.key === "ArrowLeft") camera.pan(-step, 0);
     else if (e.key === "ArrowRight") camera.pan(step, 0);
