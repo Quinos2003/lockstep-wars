@@ -233,12 +233,13 @@ func TestInvalidCommandsAreDropped(t *testing.T) {
 	}
 }
 
+// The room-wide log total is the backstop: empty bundles still cost 6 bytes
+// each, so a tiny budget ends the match.
 func TestLogByteBudgetEndsMatch(t *testing.T) {
 	cfg := relay.DefaultConfig()
 	cfg.MaxLogBytes = 200
-	r, a, b := rawRoom(t, cfg, "budget")
-	for i := 0; i < 10; i++ {
-		r.HandleFrame(a, protocol.Encode(protocol.Input{Tick: uint32(i), Data: stop(1)}))
+	r, _, b := rawRoom(t, cfg, "budget")
+	for i := 0; i < 40; i++ {
 		r.Tick()
 	}
 	var errText string
@@ -251,6 +252,48 @@ func TestLogByteBudgetEndsMatch(t *testing.T) {
 		t.Fatalf("err %q rooms %d", errText, len(r.Rooms()))
 	}
 	r.WaitForSaves()
+}
+
+// One player flooding the log only uses up their own share: the honest
+// player's commands keep flowing and the match does not end.
+func TestFloodingPlayerCannotEndTheMatch(t *testing.T) {
+	cfg := relay.DefaultConfig()
+	cfg.MaxLogBytes = 4000 // 2000 per player
+	r, a, b := rawRoom(t, cfg, "share")
+	big := sim.Command{Kind: sim.CmdStop, Units: make([]sim.EntityID, sim.MaxCmdUnits)}
+	for i := range big.Units {
+		big.Units[i] = sim.EntityID(i + 1)
+	}
+	bigCmd := big.Encode()
+	const ticks = 40
+	honest := 0
+	for tick := uint32(0); tick < ticks; tick++ {
+		for i := 0; i < protocol.MaxInputsPerPlayerPerTick; i++ {
+			r.HandleFrame(a, protocol.Encode(protocol.Input{Tick: tick + 3, Data: bigCmd}))
+		}
+		r.HandleFrame(b, protocol.Encode(protocol.Input{Tick: tick + 3, Data: stop(1)}))
+		r.Tick()
+	}
+	for _, m := range decoded(t, b) {
+		if _, ok := m.(protocol.Error); ok {
+			t.Fatal("the match ended")
+		}
+		if bd, ok := m.(protocol.Bundle); ok {
+			for _, in := range bd.Inputs {
+				if in.Player == 1 {
+					honest++
+				}
+			}
+		}
+	}
+	perBig := 9 + len(bigCmd)
+	accepted := 2000 / perBig
+	if want := ticks - 3; honest != want {
+		t.Fatalf("honest player got %d commands through, want %d", honest, want)
+	}
+	if d := roomInfo(r).DroppedInputs; d != uint32(ticks*protocol.MaxInputsPerPlayerPerTick-accepted) {
+		t.Fatalf("dropped %d, want %d", d, ticks*protocol.MaxInputsPerPlayerPerTick-accepted)
+	}
 }
 
 // Seats do not move when someone leaves before the start, so every

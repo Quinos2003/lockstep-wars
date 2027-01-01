@@ -41,7 +41,11 @@ type Config struct {
 	MaxRooms         int
 	MaxSpectators    int    // per room
 	MaxMatchTicks    uint32 // bounds the input log; the match ends at this length
-	MaxLogBytes      int    // bounds the input log's size; the match ends past it
+	// MaxLogBytes bounds the input log's size. Each player may fill only
+	// MaxLogBytes/size of it; past that their inputs are dropped, so one
+	// player cannot end the match for everyone. The room-wide total is the
+	// backstop: past it the match ends.
+	MaxLogBytes int
 
 	// SnapshotWait is how many ticks the relay waits for desync snapshots
 	// before reporting with what it has. A client whose snapshot ring no
@@ -86,6 +90,7 @@ type slotState struct {
 	connected bool
 	nextSeq   uint32 // relay-assigned sequence, keeps per-player order stable
 	inputs    uint32 // inputs received since the last Tick
+	logBytes  int    // this player's share of the input log so far
 }
 
 type room struct {
@@ -117,7 +122,7 @@ type room struct {
 
 // sealEvery is how often, in ticks, the relay lets the sealer catch up in
 // the background, so closing a long match costs only the last stretch.
-const sealEvery = 600
+const sealEvery = 100
 
 // sealer replays a room's log through a private world to compute the
 // replay checkpoints. Tick feeds it each closed bundle under the service
@@ -133,8 +138,7 @@ type sealer struct {
 	names  int
 	w      *sim.World
 	cps    []uint64
-	recent [replay.CheckpointEvery]uint64 // hash after each of the last ticks
-	broken bool                           // the sim panicked; no replay
+	broken bool // the sim panicked; no replay
 }
 
 func (z *sealer) feed(b protocol.Bundle) {
@@ -170,10 +174,8 @@ func (z *sealer) advance(log ports.Logger) {
 		z.queue = z.queue[1:]
 		z.qmu.Unlock()
 		z.w.Step(replay.Inputs(b))
-		h := z.w.Hash()
-		z.recent[z.w.Tick%replay.CheckpointEvery] = h
 		if z.w.Tick%replay.CheckpointEvery == 0 {
-			z.cps = append(z.cps, h)
+			z.cps = append(z.cps, z.w.Hash()) // hash only where it is kept
 		}
 	}
 }
@@ -197,17 +199,13 @@ func (z *sealer) sealed(rep replay.Replay, log ports.Logger) (replay.Replay, boo
 	if z.broken || n > int(z.w.Tick) {
 		return replay.Replay{}, false
 	}
-	if int(z.w.Tick)-n >= replay.CheckpointEvery {
-		// The background went well past this snapshot of the log (it can
-		// only be a tick or two); seal it from scratch instead.
+	if int(z.w.Tick) != n {
+		// A tick closed between copying the log and sealing it, so the
+		// world is past this snapshot. Rare; seal it from scratch.
 		return sealFresh(rep, log)
 	}
 	rep.Checkpoints = append([]uint64(nil), z.cps[:n/replay.CheckpointEvery]...)
-	if n == 0 {
-		rep.Final = sim.New(z.seed, z.names).Hash()
-	} else {
-		rep.Final = z.recent[uint32(n)%replay.CheckpointEvery]
-	}
+	rep.Final = z.w.Hash()
 	return rep, true
 }
 
@@ -538,6 +536,12 @@ func (s *Service) input(p ports.Peer, in protocol.Input) {
 	if _, err := sim.DecodeCommand(in.Data); err != nil {
 		r.droppedInputs++
 		return
+	}
+	if cost := 9 + len(in.Data); sl.logBytes+cost > s.cfg.MaxLogBytes/r.size {
+		r.droppedInputs++ // this player's share of the log is used up
+		return
+	} else {
+		sl.logBytes += cost
 	}
 	sl.inputs++
 	r.pending[tick] = append(r.pending[tick], protocol.BundleInput{Player: m.slot, Seq: sl.nextSeq, Data: in.Data})
