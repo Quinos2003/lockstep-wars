@@ -79,6 +79,7 @@ type Session struct {
 	latestTick uint32 // highest bundle tick received
 	haveBundle bool
 	contig     uint32 // next tick with no bundle yet, from world.Tick on
+	lastHash   uint64 // hash after the last executed tick
 }
 
 type snapshot struct {
@@ -161,6 +162,7 @@ func (s *Session) HandleFrame(frame []byte) error {
 		}
 		s.haveBundle = false
 		s.contig = 0
+		s.lastHash = 0
 		s.state = StatePlaying
 	case protocol.Bundle:
 		if s.world == nil {
@@ -260,8 +262,9 @@ func (s *Session) Advance(max int) int {
 		slot.data = s.world.AppendState(slot.data[:0]) // reuse the slot's buffer
 		slot.tick, slot.valid = tick, true
 		state := slot.data
+		s.lastHash = sim.HashBytes(state)
 		if s.slot != protocol.Spectator {
-			s.send(protocol.Hash{Tick: tick, Hash: sim.HashBytes(state)})
+			s.send(protocol.Hash{Tick: tick, Hash: s.lastHash})
 		}
 		ran++
 	}
@@ -275,6 +278,10 @@ func (s *Session) snapshotAt(tick uint32) ([]byte, bool) {
 	}
 	return sn.data, true
 }
+
+// LastHash is the state hash after the last executed tick, computed once
+// per tick by Advance; zero before the first tick.
+func (s *Session) LastHash() uint64 { return s.lastHash }
 
 // World is the local simulation, or nil before Start.
 func (s *Session) World() *sim.World { return s.world }
