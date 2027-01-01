@@ -88,14 +88,33 @@ type Stats struct {
 	Damage     int32
 	Range      fixed.F // tiles, measured centre to centre minus target radius
 	Cooldown   int32   // ticks between attacks
-	Trains     []Kind
+	// Trains lists what the kind can produce, padded with KindNone. It is
+	// an array so a copy from StatsOf cannot alias the shared table.
+	Trains [maxTrains]Kind
+}
+
+// maxTrains is the most kinds one building can produce.
+const maxTrains = 2
+
+// CanTrain reports whether the kind can produce k. KindNone never matches,
+// so the padding in Trains is never trainable.
+func (s Stats) CanTrain(k Kind) bool {
+	if k == KindNone {
+		return false
+	}
+	for _, t := range s.Trains {
+		if t == k {
+			return true
+		}
+	}
+	return false
 }
 
 // stats is indexed by Kind. Treat as read-only.
 var stats = [kindCount]Stats{
-	KindHub: {Building: true, Size: 3, HP: 1500, Sight: 9, Trains: []Kind{KindDrone}},
+	KindHub: {Building: true, Size: 3, HP: 1500, Sight: 9, Trains: [maxTrains]Kind{KindDrone}},
 	KindFoundry: {Building: true, Size: 2, HP: 800, Sight: 7, Cost: 150, TrainTicks: 120,
-		Trains: []Kind{KindWarden, KindSpark}},
+		Trains: [maxTrains]Kind{KindWarden, KindSpark}},
 	KindOre:    {Building: true, Size: 1, HP: 1},
 	KindDrone:  {HP: 40, Speed: fixed.FromRatio(1, 4), Sight: 6, Cost: 50, TrainTicks: 60, Damage: 4, Range: fixed.FromRatio(3, 4), Cooldown: 10},
 	KindWarden: {HP: 160, Speed: fixed.FromRatio(1, 5), Sight: 7, Cost: 100, TrainTicks: 90, Damage: 14, Range: fixed.FromRatio(3, 4), Cooldown: 10},
