@@ -38,7 +38,8 @@ class Player {
       ws.binaryType = "arraybuffer";
       this.ws = ws;
       ws.onopen = () => {
-        this.lsw.join(ROOM, this.name, 2, this.token, false, 0);
+        const err = this.lsw.join(ROOM, this.name, 2, this.token, false, 0);
+        if (err) throw new Error(this.name + ": join rejected: " + err);
         this.flush();
         resolve();
       };
