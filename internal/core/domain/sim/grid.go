@@ -78,6 +78,21 @@ func (g *Grid) mark(origin Tile, size int32, delta int) {
 	}
 }
 
+// canMark reports whether mark(origin, size, +1) stays within the uint8
+// occupancy counter. Only untrusted input (a restored snapshot) can stack
+// enough footprints to overflow it.
+func (g *Grid) canMark(origin Tile, size int32) bool {
+	for dy := int32(0); dy < size; dy++ {
+		for dx := int32(0); dx < size; dx++ {
+			t := Tile{origin.X + dx, origin.Y + dy}
+			if g.In(t) && g.Blocked[g.Idx(t)] == 255 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // TileCenter returns the fixed-point centre of a tile.
 func TileCenter(t Tile) fixed.Vec {
 	return fixed.V(fixed.FromInt(int(t.X))+fixed.Half, fixed.FromInt(int(t.Y))+fixed.Half)

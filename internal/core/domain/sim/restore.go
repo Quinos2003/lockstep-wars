@@ -40,7 +40,11 @@ func Restore(state []byte) (*World, error) {
 		}
 		w.Entities[i] = &e
 		if !e.IsUnit() {
-			w.Grid.mark(e.Origin, StatsOf(e.Kind).Size, 1)
+			size := StatsOf(e.Kind).Size
+			if !w.Grid.canMark(e.Origin, size) {
+				return nil, ErrBadSnapshot // mark would panic on a stacked footprint
+			}
+			w.Grid.mark(e.Origin, size, 1)
 		}
 	}
 	w.Fog = newFog(players, w.Grid.W, w.Grid.H)

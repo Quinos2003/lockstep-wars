@@ -49,3 +49,29 @@ func TestRestoreRejectsBadSnapshots(t *testing.T) {
 		}
 	}
 }
+
+// A hostile snapshot stacking more than 255 building footprints on one tile
+// must be rejected, not overflow the occupancy counter and panic.
+func TestRestoreRejectsStackedBuildings(t *testing.T) {
+	w := sim.New(1, 2)
+	var base *sim.Entity
+	for _, e := range w.Entities {
+		if !e.IsUnit() {
+			base = e
+			break
+		}
+	}
+	if base == nil {
+		t.Fatal("no building in a new world")
+	}
+	for i := 0; i < 256; i++ {
+		e := *base
+		e.ID = w.NextID
+		w.NextID++
+		w.Entities = append(w.Entities, &e)
+	}
+	r, err := sim.Restore(w.EncodeState())
+	if err != sim.ErrBadSnapshot {
+		t.Fatalf("restore: %v, %v", r != nil, err)
+	}
+}
