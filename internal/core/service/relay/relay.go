@@ -68,8 +68,8 @@ type Config struct {
 	// gap between the relay closing a tick and receiving that player's
 	// hash for it (one round trip plus a frame). Every DelayEvery ticks the
 	// room delay becomes the worst smoothed lag plus one tick of margin,
-	// clamped to [MinDelay, MaxDelay]; it rises at once and falls one tick
-	// per update. Clients only use it to pick target ticks, so changing it
+	// clamped to [MinDelay, MaxDelay]; it moves at most one tick per
+	// update. With 3+ players the single worst lag is ignored. Clients only use it to pick target ticks, so changing it
 	// never affects determinism.
 	AdaptiveDelay bool
 	MinDelay      uint8
@@ -820,17 +820,30 @@ func (s *Service) adaptDelay(r *room) {
 	if !s.cfg.AdaptiveDelay || s.cfg.DelayEvery == 0 || r.nextTick%s.cfg.DelayEvery != 0 {
 		return
 	}
-	worst, have := int32(0), false
+	// Lag is self-reported (a client can send its hashes late on purpose,
+	// and a throttled background tab does so by accident), so with three
+	// or more players the single worst one is ignored and the room follows
+	// the second worst. With two there is no majority to trust.
+	var first, second int32
+	n := 0
 	for _, sl := range r.slots {
-		if sl != nil && sl.connected && sl.haveLag {
-			have = true
-			if sl.lagQ > worst {
-				worst = sl.lagQ
-			}
+		if sl == nil || !sl.connected || !sl.haveLag {
+			continue
+		}
+		n++
+		switch {
+		case sl.lagQ > first:
+			first, second = sl.lagQ, first
+		case sl.lagQ > second:
+			second = sl.lagQ
 		}
 	}
-	if !have {
+	if n == 0 {
 		return
+	}
+	worst := first
+	if n >= 3 {
+		worst = second
 	}
 	want := (worst+3)/4 + 1
 	if want < int32(s.cfg.MinDelay) {
@@ -840,8 +853,11 @@ func (s *Service) adaptDelay(r *room) {
 		want = int32(min(s.cfg.MaxDelay, protocol.MaxInputDelay))
 	}
 	cur := int32(r.delay)
+	// One tick per update either way: a burst of late hashes cannot jump
+	// the whole room to MaxDelay at once.
 	switch {
 	case want > cur:
+		want = cur + 1
 	case want < cur:
 		want = cur - 1
 	default:
