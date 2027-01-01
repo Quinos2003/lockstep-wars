@@ -106,3 +106,42 @@ func TestClientSnapshotNeverBecomesCheckpoint(t *testing.T) {
 		t.Fatal("spectator restored a state that differs from the true one")
 	}
 }
+
+// Checkpoints sit exactly on CheckpointEvery boundaries, and catch-up
+// resumes on the tick right after the checkpoint with no duplicate bundle.
+func TestCatchupStartsRightAfterCheckpoint(t *testing.T) {
+	cfg := relay.DefaultConfig()
+	cfg.CheckpointEvery = 50
+	h := newHarnessWith(t, cfg)
+	h.join("cf", "a", 2, "", false, session.Options{})
+	h.join("cf", "b", 2, "", false, session.Options{})
+	h.steps(230)
+	h.relay.WaitForSaves()
+	p := &peer{}
+	h.relay.HandleFrame(p, protocol.Encode(protocol.Hello{Room: "cf", Name: "w", Spectate: true}))
+	var cp *protocol.Checkpoint
+	var first *protocol.Bundle
+	for _, f := range p.take() {
+		m, err := protocol.Decode(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch m := m.(type) {
+		case protocol.Checkpoint:
+			cp = &m
+		case protocol.Catchup:
+			if first == nil && len(m.Bundles) > 0 {
+				first = &m.Bundles[0]
+			}
+		}
+	}
+	if cp == nil || first == nil {
+		t.Fatalf("checkpoint %v, first bundle %v", cp != nil, first != nil)
+	}
+	if (cp.Tick+1)%cfg.CheckpointEvery != 0 || cp.Tick < 99 {
+		t.Fatalf("checkpoint at tick %d, want k*%d-1", cp.Tick, cfg.CheckpointEvery)
+	}
+	if first.Tick != cp.Tick+1 {
+		t.Fatalf("catch-up starts at tick %d after a checkpoint at %d", first.Tick, cp.Tick)
+	}
+}
