@@ -39,6 +39,20 @@ func decoded(t *testing.T, p *peer) []protocol.Message {
 
 func roomInfo(r *relay.Service) relay.RoomInfo { return r.Rooms()[0] }
 
+// stop is a valid command; target tells instances apart in a bundle.
+func stop(target uint32) []byte {
+	return sim.Command{Kind: sim.CmdStop, Units: []sim.EntityID{sim.EntityID(target)}}.Encode()
+}
+
+func target(t *testing.T, data []byte) uint32 {
+	t.Helper()
+	c, err := sim.DecodeCommand(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return uint32(c.Units[0])
+}
+
 // Clients reject a bundle with more than MaxInputsPerPlayerPerTick inputs
 // from one player, so the relay keeps the first ones and counts the rest.
 func TestBundleKeepsPerPlayerCap(t *testing.T) {
@@ -46,10 +60,10 @@ func TestBundleKeepsPerPlayerCap(t *testing.T) {
 	const extra = 4
 	// b's inputs for the same tick do not count against a's cap.
 	for i := 0; i < 3; i++ {
-		r.HandleFrame(b, protocol.Encode(protocol.Input{Tick: 3, Data: []byte{0xb0}}))
+		r.HandleFrame(b, protocol.Encode(protocol.Input{Tick: 3, Data: stop(0xb0)}))
 	}
 	for i := 0; i < protocol.MaxInputsPerPlayerPerTick+extra; i++ {
-		r.HandleFrame(a, protocol.Encode(protocol.Input{Tick: 3, Data: []byte{byte(i)}}))
+		r.HandleFrame(a, protocol.Encode(protocol.Input{Tick: 3, Data: stop(uint32(i))}))
 	}
 	for i := 0; i < 4; i++ {
 		r.Tick()
@@ -68,8 +82,8 @@ func TestBundleKeepsPerPlayerCap(t *testing.T) {
 		t.Fatalf("bundle holds %d inputs", len(got))
 	}
 	for i, in := range got {
-		if in.Seq != uint32(i) || in.Data[0] != byte(i) {
-			t.Fatalf("input %d: seq %d data %d, want the earliest ones", i, in.Seq, in.Data[0])
+		if in.Seq != uint32(i) || target(t, in.Data) != uint32(i) {
+			t.Fatalf("input %d: seq %d target %d, want the earliest ones", i, in.Seq, target(t, in.Data))
 		}
 	}
 	if d := roomInfo(r).DroppedInputs; d != extra {
@@ -83,7 +97,7 @@ func TestLateInputMovesForwardAndIsCounted(t *testing.T) {
 		r.Tick()
 	}
 	b.take()
-	r.HandleFrame(a, protocol.Encode(protocol.Input{Tick: 1, Data: []byte{7}}))
+	r.HandleFrame(a, protocol.Encode(protocol.Input{Tick: 1, Data: stop(7)}))
 	r.Tick()
 	var at5 protocol.Bundle
 	for _, m := range decoded(t, b) {
@@ -91,7 +105,7 @@ func TestLateInputMovesForwardAndIsCounted(t *testing.T) {
 			at5 = bd
 		}
 	}
-	if at5.Tick != 5 || len(at5.Inputs) != 1 || at5.Inputs[0].Data[0] != 7 {
+	if at5.Tick != 5 || len(at5.Inputs) != 1 || target(t, at5.Inputs[0].Data) != 7 {
 		t.Fatalf("late input not in the next open tick: %+v", at5)
 	}
 	if roomInfo(r).LateInputs != 1 {
@@ -130,6 +144,9 @@ func TestDesyncReportDoesNotWaitForever(t *testing.T) {
 	if n := reports(); n != 1 {
 		t.Fatalf("%d reports after the wait", n)
 	}
+	if roomInfo(r).SnapshotRequests != 1 {
+		t.Fatalf("snapshot requests %d", roomInfo(r).SnapshotRequests)
+	}
 }
 
 // Replay() seals incrementally: a second call after more play still gives a
@@ -156,7 +173,7 @@ func TestFloodIsCounted(t *testing.T) {
 	const extra = 5
 	for i := uint32(0); i < cfg.MaxInputsPerTick+extra; i++ {
 		// spread over ticks so only the arrival cap applies
-		r.HandleFrame(a, protocol.Encode(protocol.Input{Tick: 1 + i%10, Data: []byte{1}}))
+		r.HandleFrame(a, protocol.Encode(protocol.Input{Tick: 1 + i%10, Data: stop(1)}))
 	}
 	if d := roomInfo(r).DroppedInputs; d != extra {
 		t.Fatalf("dropped %d, want %d", d, extra)
@@ -191,5 +208,111 @@ func TestDesyncReportWithLongDiffDecodes(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("no desync report")
+	}
+}
+
+// Garbage command bytes are dropped at the relay: they would otherwise be
+// stored in the log and sent to every client, only to be dropped there.
+func TestInvalidCommandsAreDropped(t *testing.T) {
+	r, a, b := rawRoom(t, relay.DefaultConfig(), "junk")
+	r.HandleFrame(a, protocol.Encode(protocol.Input{Tick: 3, Data: make([]byte, protocol.MaxCommandBytes)}))
+	r.HandleFrame(a, protocol.Encode(protocol.Input{Tick: 3, Data: sim.Command{Kind: sim.CmdStop}.Encode()}))
+	r.HandleFrame(a, protocol.Encode(protocol.Input{Tick: 3, Data: stop(42)}))
+	for i := 0; i < 4; i++ {
+		r.Tick()
+	}
+	for _, m := range decoded(t, b) {
+		if bd, ok := m.(protocol.Bundle); ok && bd.Tick == 3 {
+			if len(bd.Inputs) != 1 || target(t, bd.Inputs[0].Data) != 42 {
+				t.Fatalf("bundle %+v, want only the valid command", bd.Inputs)
+			}
+		}
+	}
+	if d := roomInfo(r).DroppedInputs; d != 2 {
+		t.Fatalf("dropped %d, want 2", d)
+	}
+}
+
+func TestLogByteBudgetEndsMatch(t *testing.T) {
+	cfg := relay.DefaultConfig()
+	cfg.MaxLogBytes = 200
+	r, a, b := rawRoom(t, cfg, "budget")
+	for i := 0; i < 10; i++ {
+		r.HandleFrame(a, protocol.Encode(protocol.Input{Tick: uint32(i), Data: stop(1)}))
+		r.Tick()
+	}
+	var errText string
+	for _, m := range decoded(t, b) {
+		if e, ok := m.(protocol.Error); ok {
+			errText = e.Text
+		}
+	}
+	if errText != "match length limit reached" || len(r.Rooms()) != 0 {
+		t.Fatalf("err %q rooms %d", errText, len(r.Rooms()))
+	}
+	r.WaitForSaves()
+}
+
+// Seats do not move when someone leaves before the start, so every
+// player's Welcome slot stays true.
+func TestSeatsStayFixedBeforeStart(t *testing.T) {
+	h := newHarness(t)
+	a := h.join("seats", "a", 3, "", false, session.Options{})
+	b := h.join("seats", "b", 3, "", false, session.Options{})
+	h.disconnect(a)
+	c := h.join("seats", "c", 3, "", false, session.Options{})
+	d := h.join("seats", "", 3, "", false, session.Options{})
+	d.name = "player 3" // an empty name gets its seat number
+	for _, x := range []*client{b, c, d} {
+		if x.s.State() != session.StatePlaying {
+			t.Fatalf("%s not playing", x.name)
+		}
+		if got := x.s.Names()[x.s.Slot()]; got != x.name {
+			t.Fatalf("%s thinks it is slot %d, which Start names %q", x.name, x.s.Slot(), got)
+		}
+	}
+	if b.s.Slot() != 1 || c.s.Slot() != 0 || d.s.Slot() != 2 {
+		t.Fatalf("slots b=%d c=%d d=%d, want 1 0 2", b.s.Slot(), c.s.Slot(), d.s.Slot())
+	}
+	h.steps(20)
+	h.assertAgree(b, c)
+}
+
+// closingPeer disconnects itself from another goroutine when closed, as
+// the port allows.
+type closingPeer struct {
+	peer
+	relay *relay.Service
+	done  chan struct{}
+}
+
+func (p *closingPeer) Close() {
+	p.peer.Close()
+	go func() {
+		p.relay.Disconnect(p)
+		close(p.done)
+	}()
+}
+
+func TestReconnectWithAsyncDisconnectingPeer(t *testing.T) {
+	st := &store{files: map[string][]byte{}}
+	r := relay.New(relay.DefaultConfig(), st, &logger{}, &counter{})
+	old := &closingPeer{relay: r, done: make(chan struct{})}
+	other := &peer{}
+	r.HandleFrame(old, protocol.Encode(protocol.Hello{Room: "rc2", Name: "a", Players: 2}))
+	r.HandleFrame(other, protocol.Encode(protocol.Hello{Room: "rc2", Name: "b", Players: 2}))
+	var token string
+	for _, f := range old.take() {
+		if m, _ := protocol.Decode(f); m != nil {
+			if w, ok := m.(protocol.Welcome); ok {
+				token = w.Token
+			}
+		}
+	}
+	fresh := &peer{}
+	r.HandleFrame(fresh, protocol.Encode(protocol.Hello{Room: "rc2", Name: "a", Players: 2, Token: token}))
+	<-old.done // the old peer's Disconnect ran without deadlocking
+	if c := roomInfo(r).Connected; c != 2 {
+		t.Fatalf("connected %d after reconnect, want 2 (old peer's Disconnect must not free the seat)", c)
 	}
 }

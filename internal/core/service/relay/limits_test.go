@@ -85,11 +85,11 @@ func TestInputFloodIsCappedPerTick(t *testing.T) {
 	a := h.join("flood", "a", 2, "", false, session.Options{})
 	h.join("flood", "b", 2, "", false, session.Options{})
 	for i := 0; i < 50; i++ {
-		h.relay.HandleFrame(a.p, protocol.Encode(protocol.Input{Tick: 0, Data: []byte{6, 0, 0}}))
+		h.relay.HandleFrame(a.p, protocol.Encode(protocol.Input{Tick: 0, Data: sim.Command{Kind: sim.CmdStop, Units: []sim.EntityID{1}}.Encode()}))
 	}
 	a.p.take()
 	h.relay.Tick()
-	h.relay.HandleFrame(a.p, protocol.Encode(protocol.Input{Tick: 1, Data: []byte{6, 0, 0}}))
+	h.relay.HandleFrame(a.p, protocol.Encode(protocol.Input{Tick: 1, Data: sim.Command{Kind: sim.CmdStop, Units: []sim.EntityID{1}}.Encode()}))
 	h.relay.Tick()
 	var sizes []int
 	for _, m := range decodeAll(t, a.p.take()) {

@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/Quinos2003/lockstep-wars/internal/core/domain/protocol"
+	"github.com/Quinos2003/lockstep-wars/internal/core/domain/replay"
+	"github.com/Quinos2003/lockstep-wars/internal/core/domain/sim"
 )
 
 func TestFitLines(t *testing.T) {
@@ -81,5 +83,103 @@ func TestCatchupChunks(t *testing.T) {
 	big := []protocol.Bundle{{Inputs: []protocol.BundleInput{{Data: make([]byte, 1000)}}}, {Tick: 1}}
 	if c := catchupChunks(big, 10); len(c) != 2 || len(c[0]) != 1 {
 		t.Fatal("a bundle over the chunk size must still go, alone")
+	}
+}
+
+func TestCleanName(t *testing.T) {
+	cases := map[string]string{
+		"ana":                   "ana",
+		"an\u202ea":             "ana", // right-to-left override
+		"a\u200bn\u200da":       "ana", // zero-width space and joiner
+		"  a   b\t\tc  ":        "a b c",
+		"\x1b[31mred":           "[31mred",
+		strings.Repeat("x", 40): strings.Repeat("x", protocol.MaxNameLen),
+		"\u540d\u524d\ufeff":    "\u540d\u524d", // trailing BOM
+	}
+	for in, want := range cases {
+		if got := cleanName(in); got != want {
+			t.Errorf("cleanName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+type nopLog struct{}
+
+func (nopLog) Printf(string, ...any) {}
+
+// A sim panic in the sealer costs the replay, never the process.
+func TestSealerRecoversFromSimPanic(t *testing.T) {
+	z := &sealer{seed: 1, names: 2}
+	z.w = &sim.World{Players: make([]sim.Player, 2)} // no grid: Step panics
+	z.feed(protocol.Bundle{Tick: 0})
+	if _, ok := z.sealed(replay.Replay{Bundles: []protocol.Bundle{{Tick: 0}}}, nopLog{}); ok {
+		t.Fatal("sealed a replay after a sim panic")
+	}
+	if !z.broken {
+		t.Fatal("sealer not marked broken")
+	}
+}
+
+// The relay lets the sealer catch up every sealEvery ticks while the match
+// runs, so closing a long match only seals the last stretch.
+func TestSealerKeepsUpDuringMatch(t *testing.T) {
+	s := New(DefaultConfig(), nopStore{}, nopLog{}, &seqEntropy{})
+	for _, name := range []string{"a", "b"} {
+		s.HandleFrame(&nopPeer{}, protocol.Encode(protocol.Hello{Room: "bg", Name: name, Players: 2}))
+	}
+	for i := 0; i < 2*sealEvery+5; i++ {
+		s.Tick()
+	}
+	s.WaitForSaves()
+	z := s.rooms["bg"].seal
+	z.wmu.Lock()
+	tick := z.w.Tick
+	z.wmu.Unlock()
+	if tick < 2*sealEvery {
+		t.Fatalf("sealer at tick %d after %d ticks", tick, 2*sealEvery+5)
+	}
+}
+
+type nopStore struct{}
+
+func (nopStore) Save(string, []byte) error { return nil }
+
+// nopPeer has a field so two of them are distinct map keys (pointers to
+// zero-size values may compare equal).
+type nopPeer struct{ _ byte }
+
+func (*nopPeer) Send([]byte) error { return nil }
+func (*nopPeer) Close()            {}
+
+type seqEntropy struct{ n uint64 }
+
+func (e *seqEntropy) Uint64() uint64 { e.n++; return e.n }
+
+// When the sealer has stepped past the log snapshot being sealed (a tick
+// can close between copying the log and sealing it), the result must still
+// match sealing that snapshot from scratch.
+func TestSealerSealsAPrefix(t *testing.T) {
+	z := &sealer{seed: 3, names: 2}
+	var log []protocol.Bundle
+	for i := 0; i < 250; i++ {
+		b := protocol.Bundle{Tick: uint32(i)}
+		log = append(log, b)
+		z.feed(b)
+	}
+	z.background(nopLog{})
+	for _, n := range []int{250, 180, 100, 0} {
+		rep := replay.Replay{Seed: 3, TickRate: sim.TickRate, Names: []string{"a", "b"}, Bundles: log[:n]}
+		got, ok := z.sealed(rep, nopLog{})
+		want := rep
+		want.Seal()
+		if !ok || got.Final != want.Final || len(got.Checkpoints) != len(want.Checkpoints) {
+			t.Fatalf("prefix %d: final %#x want %#x, %d checkpoints want %d",
+				n, got.Final, want.Final, len(got.Checkpoints), len(want.Checkpoints))
+		}
+		for i := range want.Checkpoints {
+			if got.Checkpoints[i] != want.Checkpoints[i] {
+				t.Fatalf("prefix %d: checkpoint %d differs", n, i)
+			}
+		}
 	}
 }
