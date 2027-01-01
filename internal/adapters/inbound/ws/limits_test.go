@@ -110,3 +110,107 @@ func TestCrossOriginRejected(t *testing.T) {
 	}
 	c.CloseNow()
 }
+
+func TestPerIPCap(t *testing.T) {
+	url, ctx := serve(t, &ws.Handler{Relay: &nopRelay{}, Log: nopLog{}, MaxConnsPerIP: 2})
+	var open []*websocket.Conn
+	for i := 0; i < 2; i++ {
+		c, _, err := websocket.Dial(ctx, url, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		open = append(open, c)
+	}
+	_, resp, err := websocket.Dial(ctx, url, nil)
+	if err == nil || resp == nil || resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("third connection from one address not refused: %v", err)
+	}
+	// Closing one frees its place.
+	open[0].Close(websocket.StatusNormalClosure, "")
+	var c *websocket.Conn
+	for i := 0; i < 50 && c == nil; i++ {
+		time.Sleep(20 * time.Millisecond)
+		c, _, _ = websocket.Dial(ctx, url, nil)
+	}
+	if c == nil {
+		t.Fatal("place not freed after a close")
+	}
+	c.CloseNow()
+	open[1].CloseNow()
+}
+
+// With a trusted proxy header configured, the cap counts the address it
+// names, not the proxy's.
+func TestPerIPCapUsesProxyHeader(t *testing.T) {
+	url, ctx := serve(t, &ws.Handler{Relay: &nopRelay{}, Log: nopLog{}, MaxConnsPerIP: 1, ClientIPHeader: "Fly-Client-IP"})
+	dial := func(ip string) (*websocket.Conn, *http.Response, error) {
+		return websocket.Dial(ctx, url, &websocket.DialOptions{HTTPHeader: http.Header{"Fly-Client-IP": {ip}}})
+	}
+	a, _, err := dial("203.0.113.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.CloseNow()
+	b, _, err := dial("203.0.113.2")
+	if err != nil {
+		t.Fatalf("a second client address refused: %v", err)
+	}
+	defer b.CloseNow()
+	if _, resp, err := dial("203.0.113.1"); err == nil || resp == nil || resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("second connection from the same client address not refused: %v", err)
+	}
+}
+
+// sender records the peer the relay sees, so the test can push frames at it.
+type sender struct {
+	mu   sync.Mutex
+	peer ports.Peer
+}
+
+func (s *sender) HandleFrame(p ports.Peer, _ []byte) { s.mu.Lock(); s.peer = p; s.mu.Unlock() }
+func (s *sender) Disconnect(ports.Peer)              {}
+
+// A client that does not read is dropped once the bytes queued for it pass
+// QueueBytes, even while the frame count is far below QueueSize.
+func TestQueueBytesCap(t *testing.T) {
+	s := &sender{}
+	url, ctx := serve(t, &ws.Handler{Relay: s, Log: nopLog{}, QueueBytes: 1 << 20, QueueSize: 4096})
+	c, _, err := websocket.Dial(ctx, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.CloseNow()
+	c.SetReadLimit(64 << 20) // so only the server's queue cap can drop it
+	if err := c.Write(ctx, websocket.MessageBinary, []byte{1}); err != nil {
+		t.Fatal(err)
+	}
+	var p ports.Peer
+	for i := 0; i < 100 && p == nil; i++ {
+		time.Sleep(10 * time.Millisecond)
+		s.mu.Lock()
+		p = s.peer
+		s.mu.Unlock()
+	}
+	if p == nil {
+		t.Fatal("no peer")
+	}
+	// 64 frames of 256 KB is 16 MiB: far over 1 MiB, though only 64 frames.
+	chunk := make([]byte, 256<<10)
+	for i := 0; i < 64; i++ {
+		_ = p.Send(chunk)
+	}
+	// A timed-out read closes a coder/websocket connection, so count what
+	// arrives instead of probing for the close.
+	got := 0
+	rctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	for {
+		if _, _, err := c.Read(rctx); err != nil {
+			break
+		}
+		got++
+	}
+	if got >= 64 {
+		t.Fatalf("all %d frames delivered; the client should have been dropped", got)
+	}
+}
