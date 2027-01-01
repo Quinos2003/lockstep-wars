@@ -214,3 +214,24 @@ func TestSealerSkipsOversizeCheckpoint(t *testing.T) {
 		t.Fatalf("logged %d times, want once", len(lg.lines))
 	}
 }
+
+// Lag is an exponential average in quarter ticks (weight 1/4 on the new
+// sample), so one spike moves it a quarter of the way.
+func TestLagSmoothing(t *testing.T) {
+	var sl slotState
+	for _, lag := range []int32{2, 2, 2} {
+		sl.sampleLag(lag)
+	}
+	if sl.lagQ != 8 {
+		t.Fatalf("steady lag 2: %d quarter ticks, want 8", sl.lagQ)
+	}
+	sl.sampleLag(20)
+	if sl.lagQ != (8*3+80)/4 {
+		t.Fatalf("after a spike of 20: %d quarter ticks, want %d", sl.lagQ, (8*3+80)/4)
+	}
+	sl.sampleLag(-1)
+	sl.sampleLag(maxLagSample)
+	if sl.lagQ != (8*3+80)/4 {
+		t.Fatal("out-of-range samples were counted")
+	}
+}
