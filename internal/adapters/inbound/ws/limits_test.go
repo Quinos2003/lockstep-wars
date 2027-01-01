@@ -237,36 +237,62 @@ func TestSilentConnectionIsClosed(t *testing.T) {
 	}
 }
 
-// pinger answers nothing: a client that stops reading never processes the
-// server's pings, like a half-open socket.
+// disconnectRelay counts how many connections the adapter dropped.
+type disconnectRelay struct {
+	nopRelay
+	mu    sync.Mutex
+	drops int
+}
+
+func (r *disconnectRelay) Disconnect(ports.Peer) { r.mu.Lock(); r.drops++; r.mu.Unlock() }
+
+func (r *disconnectRelay) dropped() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.drops
+}
+
+// A client that keeps reading answers pings and stays; one that stops
+// reading leaves pings unanswered, like a half-open socket, and is dropped.
+// The test watches the server side (Disconnect calls): a client-side read
+// timeout would close the client itself and prove nothing.
 func TestUnansweredPingsDropTheClient(t *testing.T) {
-	h := &ws.Handler{Relay: &nopRelay{}, Log: nopLog{}, PingInterval: 50 * time.Millisecond, PingTimeout: 50 * time.Millisecond}
+	r := &disconnectRelay{}
+	// A generous pong timeout: under -race a busy scheduler can delay a pong
+	// well past 50 ms, and a healthy client must not be dropped for that.
+	h := &ws.Handler{Relay: r, Log: nopLog{}, PingInterval: 30 * time.Millisecond, PingTimeout: 250 * time.Millisecond}
 	url, ctx := serve(t, h)
 
-	// A client that keeps reading answers pings and stays.
 	alive, _, err := websocket.Dial(ctx, url, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer alive.CloseNow()
 	_ = alive.Write(ctx, websocket.MessageBinary, hello)
-	rctx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
-	_, _, err = alive.Read(rctx)
-	cancel()
-	if err == nil || !strings.Contains(err.Error(), "deadline") {
-		t.Fatalf("a reading client was dropped: %v", err)
+	go func() {
+		for {
+			if _, _, err := alive.Read(ctx); err != nil {
+				return
+			}
+		}
+	}()
+	time.Sleep(600 * time.Millisecond) // many ping rounds
+	if n := r.dropped(); n != 0 {
+		t.Fatalf("a reading client was dropped (%d disconnects)", n)
 	}
 
-	// A client that stops reading leaves pings unanswered and is dropped.
 	dead, _, err := websocket.Dial(ctx, url, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer dead.CloseNow()
 	_ = dead.Write(ctx, websocket.MessageBinary, hello)
-	time.Sleep(400 * time.Millisecond)
-	if !closedSoon(ctx, dead) {
-		t.Fatal("a client that never answered pings was kept")
+	deadline := time.Now().Add(2 * time.Second)
+	for r.dropped() == 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if n := r.dropped(); n != 1 {
+		t.Fatalf("%d disconnects, want only the client that never answered pings", n)
 	}
 }
 
@@ -281,9 +307,9 @@ func TestReadLimitWidensOnlyForOneSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.CloseNow()
-	if err := c.Write(ctx, websocket.MessageBinary, make([]byte, ws.SmallReadLimit+1)); err != nil {
-		t.Fatal(err)
-	}
+	// Writes the server should refuse are best-effort: when its close wins
+	// the race, the client's own write fails with a broken pipe.
+	_ = c.Write(ctx, websocket.MessageBinary, make([]byte, ws.SmallReadLimit+1))
 	if !closedSoon(ctx, c) {
 		t.Fatal("an oversize normal frame was accepted")
 	}
@@ -312,9 +338,7 @@ func TestReadLimitWidensOnlyForOneSnapshot(t *testing.T) {
 	if err := c.Write(ctx, websocket.MessageBinary, []byte{2}); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Write(ctx, websocket.MessageBinary, snap); err != nil {
-		t.Fatal(err)
-	}
+	_ = c.Write(ctx, websocket.MessageBinary, snap) // refused: best-effort
 	if !closedSoon(ctx, c) {
 		t.Fatal("a second big frame after one snapshot was accepted")
 	}
