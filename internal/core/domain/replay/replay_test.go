@@ -174,3 +174,38 @@ func TestDecodeRejectsOtherRulesAndRates(t *testing.T) {
 		t.Fatalf("checkpoint count not matching bundles: err %v", err)
 	}
 }
+
+func TestDecodeRejectsBadBundleTicks(t *testing.T) {
+	for _, edit := range []struct {
+		name string
+		f    func(r *Replay)
+	}{
+		{"skipped tick", func(r *Replay) { r.Bundles[5].Tick = 6 }},
+		{"repeated tick", func(r *Replay) { r.Bundles[5].Tick = 4 }},
+	} {
+		r, _ := record(5, 2, 20)
+		edit.f(&r)
+		if _, err := Decode(r.Encode()); err != ErrBadReplay {
+			t.Fatalf("%s: err %v", edit.name, err)
+		}
+	}
+}
+
+func TestDecodeCapsBundleCount(t *testing.T) {
+	// Built directly, since sealing 108,000 ticks would take minutes;
+	// Decode only checks the checkpoint count, not the values.
+	for _, c := range []struct {
+		n  int
+		ok bool
+	}{{protocol.MaxMatchTicks, true}, {protocol.MaxMatchTicks + 1, false}} {
+		r := Replay{Seed: 1, TickRate: sim.TickRate, Names: []string{"a", "b"}}
+		r.Bundles = make([]protocol.Bundle, c.n)
+		for i := range r.Bundles {
+			r.Bundles[i].Tick = uint32(i)
+		}
+		r.Checkpoints = make([]uint64, c.n/CheckpointEvery)
+		if _, err := Decode(r.Encode()); (err == nil) != c.ok {
+			t.Fatalf("%d bundles: err %v", c.n, err)
+		}
+	}
+}

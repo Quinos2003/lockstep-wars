@@ -56,6 +56,10 @@ const (
 	// MaxFrameBytes is the largest frame a client sends (a snapshot plus its
 	// header). The relay sets its websocket read limit from it.
 	MaxFrameBytes = MaxSnapshotBytes + 1024
+	// MaxMatchTicks bounds a match log: three hours at 10 ticks/s. A Catchup
+	// or replay claiming more is refused, since each bundle costs a sim
+	// tick to play.
+	MaxMatchTicks = 3 * 3600 * 10
 )
 
 // Message is any protocol message.
@@ -322,6 +326,9 @@ func Decode(b []byte) (Message, error) {
 	case TypeCatchup:
 		var c Catchup
 		n := r.U32()
+		if n > MaxMatchTicks {
+			return nil, ErrBadMessage
+		}
 		for i := uint32(0); i < n && r.Err == nil; i++ {
 			c.Bundles = append(c.Bundles, DecodeBundle(&r))
 		}
