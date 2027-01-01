@@ -72,7 +72,7 @@ export interface LSW {
   map(): string | null;
   fog(): Uint8Array | null;
   pending(): number;
-  viewAs(player: number): void;
+  viewAs(player: number): string; // "" or error text
 }
 
 declare global {

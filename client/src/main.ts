@@ -65,7 +65,7 @@ async function boot(): Promise<void> {
   window.addEventListener("keydown", (e) => {
     if (join.spectate || $("spectator").style.display !== "none") {
       const n = Number(e.key);
-      if (e.key >= "0" && e.key <= "6") setView(n - 1);
+      if (e.key.length === 1 && e.key >= "0" && e.key <= "6") setView(n - 1);
     }
   });
   const updateSpectator = (s: StateView): void => {

@@ -46,7 +46,7 @@ export function runLobby(root: HTMLElement): void {
     o.value = String(n);
     players.append(o);
   }
-  const create = el("button", "Create and join");
+  const create = el("button", "Join or create");
   create.onclick = () => {
     localStorage.setItem("lsw-name", name.value);
     location.search = gameURL(room.value.trim() || "demo", { players: Number(players.value), name: name.value });
@@ -80,12 +80,29 @@ export function runLobby(root: HTMLElement): void {
     list.replaceChildren(...rows);
   };
 
+  // The room list is opt-in on the relay (-rooms-api) and rate-limited
+  // across all callers, so a 404 means "no list here" and a 429 keeps the
+  // last list instead of reporting the relay as down.
+  const message = (text: string): void => list.replaceChildren(el("h3", "Rooms"), el("div", text));
   const refresh = async (): Promise<void> => {
+    let res: Response;
     try {
-      const res = await fetch("/api/rooms");
-      render((await res.json()) as RoomInfo[]);
+      res = await fetch("/api/rooms");
     } catch {
-      list.replaceChildren(el("h3", "Rooms"), el("div", "relay unreachable"));
+      message("relay unreachable");
+      return;
+    }
+    if (res.status === 429) return;
+    if (res.status === 404) {
+      message("this relay does not publish its room list: create a room, or enter the name of one you were given");
+      return;
+    }
+    try {
+      if (!res.ok) throw new Error(String(res.status));
+      const rooms = (await res.json()) as RoomInfo[];
+      render(Array.isArray(rooms) ? rooms : []);
+    } catch {
+      message("could not read the room list");
     }
   };
   void refresh();
