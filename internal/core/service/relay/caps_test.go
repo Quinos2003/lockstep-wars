@@ -387,3 +387,54 @@ func TestShutdownTellsClients(t *testing.T) {
 		t.Fatalf("state %v err %q", a.s.State(), a.s.Err())
 	}
 }
+
+func TestRefusedPeersAreClosed(t *testing.T) {
+	cfg := relay.DefaultConfig()
+	cfg.MaxRooms = 1
+	r := relay.New(cfg, &store{files: map[string][]byte{}}, &logger{}, &counter{})
+	bad := &peer{}
+	r.HandleFrame(bad, protocol.Encode(protocol.Hello{Room: "bad\troom"}))
+	r.HandleFrame(&peer{}, protocol.Encode(protocol.Hello{Room: "one", Players: 2}))
+	full := &peer{}
+	r.HandleFrame(full, protocol.Encode(protocol.Hello{Room: "two", Players: 2}))
+	for name, p := range map[string]*peer{"bad room": bad, "server full": full} {
+		p.mu.Lock()
+		closed := p.closed
+		p.mu.Unlock()
+		if !closed {
+			t.Fatalf("%s: refused peer left open", name)
+		}
+	}
+}
+
+func TestLobbyExpires(t *testing.T) {
+	cfg := relay.DefaultConfig()
+	cfg.LobbyTicks = 20
+	r := relay.New(cfg, &store{files: map[string][]byte{}}, &logger{}, &counter{})
+	p := &peer{}
+	r.HandleFrame(p, protocol.Encode(protocol.Hello{Room: "wait", Players: 3}))
+	for i := 0; i < 19; i++ {
+		r.Tick()
+	}
+	if len(r.Rooms()) != 1 {
+		t.Fatal("lobby closed early")
+	}
+	r.Tick()
+	var errText string
+	for _, m := range decoded(t, p) {
+		if e, ok := m.(protocol.Error); ok {
+			errText = e.Text
+		}
+	}
+	p.mu.Lock()
+	closed := p.closed
+	p.mu.Unlock()
+	if len(r.Rooms()) != 0 || errText != "room expired" || !closed || r.ExpiredLobbies() != 1 {
+		t.Fatalf("rooms %d err %q closed %v expired %d", len(r.Rooms()), errText, closed, r.ExpiredLobbies())
+	}
+	// The peer is forgotten: a new Hello starts fresh.
+	r.HandleFrame(p, protocol.Encode(protocol.Hello{Room: "wait", Players: 2}))
+	if len(r.Rooms()) != 1 {
+		t.Fatal("expired peer could not join again")
+	}
+}
