@@ -210,6 +210,16 @@ func (s *Session) restore(cp protocol.Checkpoint) {
 			delete(s.bundles, t)
 		}
 	}
+	// The next missing tick restarts from the restored tick, over whatever
+	// bundles are already held.
+	s.contig = w.Tick
+	for {
+		if _, ok := s.bundles[s.contig]; !ok {
+			break
+		}
+		s.contig++
+	}
+	s.lastHash = sim.HashBytes(cp.Data)
 	s.snapshots[cp.Tick%snapshotRing] = snapshot{tick: cp.Tick, valid: true, data: cp.Data}
 }
 
