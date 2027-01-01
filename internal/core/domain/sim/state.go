@@ -81,7 +81,7 @@ func encodeEntity(c *codec.W, e *Entity) {
 // minEntityBytes is the size of one encoded entity with an empty path and
 // queue, the smallest an entity can be. The decoder uses it to refuse entity
 // counts the input could not possibly hold before allocating.
-const minEntityBytes = 82
+const minEntityBytes = 87
 
 // Hash returns the FNV-1a 64 hash of the canonical state.
 func (w *World) Hash() uint64 { return HashBytes(w.EncodeState()) }

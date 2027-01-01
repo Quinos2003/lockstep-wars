@@ -10,7 +10,7 @@ import "github.com/Quinos2003/lockstep-wars/internal/core/domain/fixed"
 // RulesVersion identifies the sim's behaviour. Bump it whenever a change
 // makes the same inputs play out differently: replays record it and refuse
 // to play under other rules.
-const RulesVersion uint16 = 1
+const RulesVersion uint16 = 2
 
 // TickRate is the number of sim ticks per second.
 const TickRate = 10
