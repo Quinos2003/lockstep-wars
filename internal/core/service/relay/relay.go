@@ -30,12 +30,18 @@ type Config struct {
 	MaxRooms         int
 	MaxSpectators    int    // per room
 	MaxMatchTicks    uint32 // bounds the input log; the match ends at this length
+
+	// SnapshotWait is how many ticks the relay waits for desync snapshots
+	// before reporting with what it has. A client whose snapshot ring no
+	// longer holds the tick never answers.
+	SnapshotWait uint32
 }
 
 // DefaultConfig is used by cmd/relay.
 func DefaultConfig() Config {
 	return Config{InputDelay: 3, TickRate: sim.TickRate, MaxAhead: 50, HashWindow: 200, IdleTicks: 300,
-		MaxInputsPerTick: 16, MaxRooms: 256, MaxSpectators: 16, MaxMatchTicks: 2 * 60 * 60 * sim.TickRate}
+		MaxInputsPerTick: 16, MaxRooms: 256, MaxSpectators: 16, MaxMatchTicks: 2 * 60 * 60 * sim.TickRate,
+		SnapshotWait: 5 * sim.TickRate}
 }
 
 // Service is the relay. It is safe for concurrent use.
@@ -47,6 +53,7 @@ type Service struct {
 	entropy ports.Entropy
 	rooms   map[string]*room
 	peers   map[ports.Peer]*member
+	saves   sync.WaitGroup // replay saves running outside the lock
 }
 
 // New builds a relay service.
@@ -84,8 +91,42 @@ type room struct {
 	desynced   bool
 	reported   bool
 	snapshots  map[uint8][]byte
+	snapUntil  uint32 // tick at which the desync report goes out regardless
 	idle       uint32
 	closed     bool
+
+	lateInputs    uint32 // inputs for a closed tick, moved to the next open one
+	droppedInputs uint32 // inputs over a per-tick cap
+
+	seal *sealer
+}
+
+// sealer replays a room's log through a private world, only as far as it
+// has grown since the last call, to produce the replay checkpoints. The
+// relay otherwise never runs the sim; this runs outside the service lock.
+type sealer struct {
+	mu    sync.Mutex
+	seed  uint64
+	names int
+	w     *sim.World
+	cps   []uint64
+}
+
+func (z *sealer) sealed(rep replay.Replay) replay.Replay {
+	z.mu.Lock()
+	defer z.mu.Unlock()
+	if z.w == nil {
+		z.w = sim.New(z.seed, z.names)
+	}
+	for int(z.w.Tick) < len(rep.Bundles) {
+		z.w.Step(replay.Inputs(rep.Bundles[z.w.Tick]))
+		if z.w.Tick%replay.CheckpointEvery == 0 {
+			z.cps = append(z.cps, z.w.Hash())
+		}
+	}
+	rep.Checkpoints = append([]uint64(nil), z.cps...)
+	rep.Final = z.w.Hash()
+	return rep
 }
 
 type hashEntry struct {
@@ -95,13 +136,15 @@ type hashEntry struct {
 
 // RoomInfo is a read-only view used by adapters and tests.
 type RoomInfo struct {
-	ID        string
-	Size      int
-	Started   bool
-	Tick      uint32
-	Connected int
-	Desynced  bool
-	DesyncAt  uint32
+	ID            string
+	Size          int
+	Started       bool
+	Tick          uint32
+	Connected     int
+	Desynced      bool
+	DesyncAt      uint32
+	LateInputs    uint32
+	DroppedInputs uint32
 }
 
 // Rooms lists rooms, for status pages and tests.
@@ -117,7 +160,8 @@ func (s *Service) Rooms() []RoomInfo {
 			}
 		}
 		out = append(out, RoomInfo{ID: r.id, Size: r.size, Started: r.started, Tick: r.nextTick,
-			Connected: c, Desynced: r.desynced, DesyncAt: r.desyncTick})
+			Connected: c, Desynced: r.desynced, DesyncAt: r.desyncTick,
+			LateInputs: r.lateInputs, DroppedInputs: r.droppedInputs})
 	}
 	return out
 }
@@ -295,6 +339,7 @@ func (s *Service) hello(p ports.Peer, h protocol.Hello) {
 	if len(r.slots) == r.size {
 		r.started = true
 		r.seed = s.entropy.Uint64()
+		r.seal = &sealer{seed: r.seed, names: r.size}
 		r.broadcast(protocol.Start{Seed: r.seed, Names: r.names()})
 		s.log.Printf("room %s: started with %d players, seed %d", r.id, r.size, r.seed)
 	}
@@ -305,14 +350,43 @@ func (s *Service) welcome(p ports.Peer, r *room, slot uint8, token string) {
 		TickRate: s.cfg.TickRate, Players: uint8(r.size)})
 }
 
+// catchupChunkBytes bounds one Catchup frame, so a late joiner to a long
+// match gets several frames instead of one too large to receive.
+const catchupChunkBytes = 256 << 10
+
 // catchUp sends Start plus every bundle so far, so the client can rebuild
-// the world by fast-forwarding.
+// the world by fast-forwarding. Bundles go in order, split into Catchup
+// frames of about catchupChunkBytes.
 func (s *Service) catchUp(p ports.Peer, r *room) {
 	send(p, protocol.Start{Seed: r.seed, Names: r.names()})
-	send(p, protocol.Catchup{Bundles: r.log})
+	for _, chunk := range catchupChunks(r.log, catchupChunkBytes) {
+		send(p, protocol.Catchup{Bundles: chunk})
+	}
 	if r.reported {
 		send(p, protocol.DesyncReport{Tick: r.desyncTick, Lines: []string{"(desync reported before you joined)"}})
 	}
+}
+
+// catchupChunks splits a log into runs whose encoded size stays near max.
+// A run always holds at least one bundle.
+func catchupChunks(log []protocol.Bundle, max int) [][]protocol.Bundle {
+	var out [][]protocol.Bundle
+	start, size := 0, 0
+	for i, b := range log {
+		n := 6 // tick and input count
+		for _, in := range b.Inputs {
+			n += 9 + len(in.Data)
+		}
+		if i > start && size+n > max {
+			out = append(out, log[start:i])
+			start, size = i, 0
+		}
+		size += n
+	}
+	if start < len(log) || len(log) == 0 {
+		out = append(out, log[start:])
+	}
+	return out
 }
 
 func (s *Service) input(p ports.Peer, in protocol.Input) {
@@ -323,14 +397,30 @@ func (s *Service) input(p ports.Peer, in protocol.Input) {
 	r := m.room
 	tick := in.Tick
 	if tick < r.nextTick {
-		tick = r.nextTick // late: the tick is closed, use the next open one
+		// The tick is closed. Sessions schedule past the newest bundle they
+		// hold, so this means a slow link; keep the command, count it.
+		tick = r.nextTick
+		r.lateInputs++
 	}
 	if tick > r.nextTick+s.cfg.MaxAhead {
 		return
 	}
 	sl := r.slots[m.slot]
 	if sl.inputs >= s.cfg.MaxInputsPerTick {
+		r.droppedInputs++
 		return // flood: drop; the player loses those commands, nobody desyncs
+	}
+	// Clients reject a bundle holding more than the per-player cap, so the
+	// relay must never build one: keep the first (lowest Seq), drop later.
+	n := 0
+	for _, bi := range r.pending[tick] {
+		if bi.Player == m.slot {
+			n++
+		}
+	}
+	if n >= protocol.MaxInputsPerPlayerPerTick {
+		r.droppedInputs++
+		return
 	}
 	sl.inputs++
 	r.pending[tick] = append(r.pending[tick], protocol.BundleInput{Player: m.slot, Seq: sl.nextSeq, Data: in.Data})
@@ -357,6 +447,9 @@ func (s *Service) Tick() {
 			s.closeRoom(r)
 			delete(s.rooms, id)
 			continue
+		}
+		if r.desynced && !r.reported && r.nextTick >= r.snapUntil {
+			s.report(r) // some client never sent its snapshot
 		}
 		b := protocol.Bundle{Tick: r.nextTick, Inputs: r.pending[r.nextTick]}
 		delete(r.pending, r.nextTick)
@@ -414,6 +507,7 @@ func (s *Service) hash(p ports.Peer, h protocol.Hash) {
 	r.desynced = true
 	r.desyncTick = h.Tick
 	r.snapshots = map[uint8][]byte{}
+	r.snapUntil = r.nextTick + s.cfg.SnapshotWait
 	s.log.Printf("room %s: DESYNC at tick %d (slot %d vs slot %d)", r.id, h.Tick, entries[0].slot, m.slot)
 	r.broadcast(protocol.SnapshotRequest{Tick: h.Tick})
 }
@@ -437,7 +531,12 @@ func (s *Service) snapshot(p ports.Peer, sn protocol.Snapshot) {
 	if len(r.snapshots) < want || len(r.snapshots) < 2 {
 		return
 	}
-	lines := s.diffSnapshots(r)
+	s.report(r)
+}
+
+// report sends the desync report, built from whatever snapshots arrived.
+func (s *Service) report(r *room) {
+	lines := fitLines(s.diffSnapshots(r))
 	r.reported = true
 	rep := protocol.DesyncReport{Tick: r.desyncTick, Lines: lines}
 	for _, l := range lines {
@@ -473,9 +572,37 @@ func (s *Service) diffSnapshots(r *room) []string {
 		lines = append(lines, d...)
 	}
 	if len(lines) == 0 {
-		lines = []string{"snapshots identical; hash mismatch only"}
+		switch len(r.snapshots) {
+		case 0:
+			lines = []string{"no snapshots received; hash mismatch only"}
+		case 1:
+			lines = []string{"only one snapshot received; hash mismatch only"}
+		default:
+			lines = []string{"snapshots identical; hash mismatch only"}
+		}
 	}
 	return lines
+}
+
+// fitLines trims a report to what clients accept: at most MaxDesyncLines
+// lines of at most MaxTextLen bytes each. A diff line can be long (a path
+// field lists every tile), and one oversize line would make clients reject
+// the whole report.
+func fitLines(lines []string) []string {
+	const mark = " ..."
+	if len(lines) > protocol.MaxDesyncLines {
+		more := len(lines) - (protocol.MaxDesyncLines - 1)
+		lines = append(lines[:protocol.MaxDesyncLines-1:protocol.MaxDesyncLines-1],
+			"... "+strconv.Itoa(more)+" more lines")
+	}
+	out := make([]string, len(lines))
+	for i, l := range lines {
+		if len(l) > protocol.MaxTextLen {
+			l = l[:protocol.MaxTextLen-len(mark)] + mark
+		}
+		out[i] = l
+	}
+	return out
 }
 
 // Disconnect forgets a peer. A player's slot stays reserved for reconnect.
@@ -514,15 +641,19 @@ func (s *Service) Disconnect(p ports.Peer) {
 	}
 }
 
-// Replay returns the input log of a room so far.
+// Replay returns the input log of a room so far, sealed with checkpoint
+// hashes. Sealing steps a private world only over ticks it has not seen,
+// outside the service lock.
 func (s *Service) Replay(roomID string) (replay.Replay, bool) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	r := s.rooms[roomID]
 	if r == nil || !r.started {
+		s.mu.Unlock()
 		return replay.Replay{}, false
 	}
-	return r.replay(s.cfg.TickRate), true
+	rep, z := r.replay(s.cfg.TickRate), r.seal
+	s.mu.Unlock()
+	return z.sealed(rep), true
 }
 
 func (r *room) replay(rate uint8) replay.Replay {
@@ -538,19 +669,31 @@ func (s *Service) closeRoom(r *room) {
 	if !r.started || len(r.log) == 0 {
 		return
 	}
+	// Sealing a long match steps the sim over every tick not yet sealed, so
+	// it runs off the lock and off the tick loop. Shutdown waits for it.
 	name := r.id + "-" + strconv.FormatUint(r.seed, 36) + ".lswr"
-	if err := s.store.Save(name, r.replay(s.cfg.TickRate).Encode()); err != nil {
-		s.log.Printf("room %s: saving replay failed: %v", r.id, err)
-		return
-	}
-	s.log.Printf("room %s: replay saved as %s (%d ticks)", r.id, name, len(r.log))
+	rep, z, id := r.replay(s.cfg.TickRate), r.seal, r.id
+	s.saves.Add(1)
+	go func() {
+		defer s.saves.Done()
+		if err := s.store.Save(name, z.sealed(rep).Encode()); err != nil {
+			s.log.Printf("room %s: saving replay failed: %v", id, err)
+			return
+		}
+		s.log.Printf("room %s: replay saved as %s (%d ticks)", id, name, len(rep.Bundles))
+	}()
 }
 
-// Shutdown saves replays for every started room.
+// WaitForSaves blocks until every replay save started so far has finished.
+func (s *Service) WaitForSaves() { s.saves.Wait() }
+
+// Shutdown saves replays for every started room and waits for every save
+// to finish.
 func (s *Service) Shutdown() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	for _, r := range s.rooms {
 		s.closeRoom(r)
 	}
+	s.mu.Unlock()
+	s.saves.Wait()
 }
